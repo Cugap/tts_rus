@@ -25,6 +25,7 @@ from app.text_processing import (
     split_text_safely,
     normalize_text,
     normalize_text_for_xtts,
+    normalize_text_no_accents,
 )
 from app.tts_engine import TTSEngine
 
@@ -179,30 +180,42 @@ class JobRunner:
             use_gpu=use_gpu, use_deepspeed=use_deepspeed, low_vram=low_vram,
         )
         is_xtts = engine.engine_mode == "xtts"
+        is_edge = engine.engine_mode == "edge"
+
+        # Choose chunk size per engine.
+        # Edge TTS supports up to ~3000 chars — use larger chunks
+        # to reduce request count and avoid rate limits.
+        chunk_size = (
+            settings.edge_max_chars_per_chunk if is_edge
+            else settings.max_chars_per_chunk
+        )
 
         # Plan: list of (chapter_num, part_num, sub_part_num, raw_text)
         plan: list[tuple[int, int, int, str]] = []
 
         for chapter in chapters:
             chunks = split_text_safely(
-                chapter.text, max_chars=settings.max_chars_per_chunk
+                chapter.text, max_chars=chunk_size
             )
             for part_idx, chunk in enumerate(chunks, start=1):
                 plan.append((chapter.number, part_idx, 0, chunk))
 
         # Normalize text and add pauses.
-        # XTTS: numbers only (BPE tokenizer drops stress marks).
-        # VITS: full normalization with ruaccent stress and ё.
-        # Both: double spaces after .!? for natural pauses.
+        # XTTS: numbers only (BPE tokenizer drops stress marks) + pause hack.
+        # VITS: full normalization with ruaccent stress and ё + pause hack.
+        # Edge TTS: no stress marks, no pause hack (neural TTS handles prosody).
         _PAUSE_MARKER_RE = re.compile(r"(?<=[.!?])\s+(?=[А-ЯA-Z])")
 
         sub_plan: list[tuple[int, int, int, str]] = []
         for chapter_num, part_num, _, chunk in plan:
-            if is_xtts:
+            if is_edge:
+                normalized = normalize_text_no_accents(chunk)
+            elif is_xtts:
                 normalized = normalize_text_for_xtts(chunk)
+                normalized = _PAUSE_MARKER_RE.sub("  ", normalized)
             else:
                 normalized = normalize_text(chunk)
-            normalized = _PAUSE_MARKER_RE.sub("  ", normalized)
+                normalized = _PAUSE_MARKER_RE.sub("  ", normalized)
             sub_plan.append((chapter_num, part_num, 0, normalized))
 
         total = len(sub_plan)
@@ -227,7 +240,7 @@ class JobRunner:
             reraise=True,
         )
         def synthesize_with_retry(chunk_text: str, out_path: Path):
-            current_max = settings.max_chars_per_chunk
+            current_max = len(chunk_text)
             while True:
                 try:
                     engine.synthesize_to_file(chunk_text[:current_max], out_path)

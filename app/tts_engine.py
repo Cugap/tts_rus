@@ -321,6 +321,20 @@ class TTSEngine:
             elif self.requested_engine == "hf_vits_local":
                 raise RuntimeError("HF VITS requested but model not found")
 
+        # ── Edge TTS (Microsoft Neural voices, no local model) ──────────
+        if self.requested_engine in ("auto", "edge"):
+            try:
+                import edge_tts  # noqa: F401
+                self._engine_mode = "edge"
+                logger.info("Edge TTS доступен")
+                return
+            except ImportError:
+                if self.requested_engine == "edge":
+                    raise RuntimeError(
+                        "Edge TTS requested but edge-tts is not installed. "
+                        "Установите: pip install edge-tts"
+                    )
+
         if self.requested_engine not in ("auto", "sapi"):
             raise RuntimeError(f"Requested engine '{self.requested_engine}' is not available.")
 
@@ -402,6 +416,11 @@ class TTSEngine:
 
         is_mp3 = out_path.suffix.lower() == ".mp3"
         temp_wav = out_path.with_suffix(".wav") if is_mp3 else out_path
+
+        # Edge TTS outputs directly to the target format — skip WAV pipeline
+        if self._engine_mode == "edge":
+            self._edge_to_file(text=text, out_path=out_path)
+            return
 
         # Low VRAM: move model to GPU before inference
         self._move_xtts_to_gpu()
@@ -544,6 +563,136 @@ class TTSEngine:
         if result.returncode != 0:
             message = (result.stderr or result.stdout or "Unknown SAPI error").strip()
             raise RuntimeError(f"SAPI synthesis failed: {message}")
+
+    # Per-class state: warmup flag + lock (one warmup across all instances)
+    _edge_warmed_up = False
+    _edge_warmup_lock = None
+
+    @classmethod
+    def _edge_warmup(cls) -> None:
+        """Run connectivity warmup to the Edge TTS endpoint.
+
+        The first few requests to Microsoft's TTS service often return
+        ``NoAudioReceived``.  4-5 warmup calls (short text, discarded)
+        reliably establish the connection so real synthesis succeeds.
+        """
+        import asyncio
+        import tempfile
+        import threading
+
+        import edge_tts
+
+        if cls._edge_warmup_lock is None:
+            cls._edge_warmup_lock = threading.Lock()
+
+        with cls._edge_warmup_lock:
+            if cls._edge_warmed_up:
+                return
+
+            voice = settings.edge_voice
+
+            async def _warmup() -> None:
+                # Send 5 rapid short requests — first ~4 usually fail,
+                # then the service starts accepting real synthesis.
+                warmup_ok = 0
+                for i in range(5):
+                    try:
+                        communicate = edge_tts.Communicate("Тест.", voice)
+                        with tempfile.NamedTemporaryFile(
+                            suffix=".mp3", delete=True
+                        ) as tmp:
+                            await communicate.save(tmp.name)
+                        warmup_ok += 1
+                    except Exception:
+                        pass
+                    if i < 4:
+                        await asyncio.sleep(1.0)
+
+                if warmup_ok > 0:
+                    logger.info(
+                        f"Edge TTS connection warmed up ({warmup_ok}/5 ok)"
+                    )
+                else:
+                    logger.warning("Edge TTS warmup: all 5 attempts failed")
+
+            try:
+                asyncio.run(_warmup())
+            except Exception as exc:
+                logger.warning(f"Edge TTS warmup error: {exc}")
+            finally:
+                cls._edge_warmed_up = True  # Proceed regardless
+
+    def _edge_to_file(self, text: str, out_path: Path) -> None:
+        """Synthesize text to audio using Microsoft Edge TTS (cloud)."""
+        import asyncio
+        import html
+        import time
+
+        import edge_tts
+        from edge_tts.exceptions import NoAudioReceived
+
+        # One-time connectivity warmup on first call
+        if not self._edge_warmed_up:
+            self._edge_warmup()
+
+        voice = self.voice if self.voice != "default" else settings.edge_voice
+
+        # Prepare the payload outside the retry loop — Communicate objects
+        # are single-use (stream can only be called once).
+        if abs(self.speed - 1.0) < 0.01:
+            payload = text
+        else:
+            rate_pct = f"{int((self.speed - 1.0) * 100):+d}%"
+            payload = (
+                f'<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis"'
+                f' xml:lang="ru-RU">'
+                f'<prosody rate="{rate_pct}">{html.escape(text)}</prosody>'
+                f'</speak>'
+            )
+
+        async def _run() -> None:
+            last_err: Exception | None = None
+            timeout = settings.edge_request_timeout_s
+            for attempt in range(5):
+                # Create a fresh Communicate object each attempt —
+                # edge_tts allows stream() only once per instance.
+                communicate = edge_tts.Communicate(payload, voice)
+                try:
+                    await asyncio.wait_for(
+                        communicate.save(str(out_path)),
+                        timeout=timeout,
+                    )
+                    return  # success
+                except asyncio.TimeoutError:
+                    last_err = TimeoutError(
+                        f"Edge TTS request timed out after {timeout}s"
+                    )
+                    logger.warning(
+                        f"Edge TTS timeout (attempt {attempt + 1}/5, "
+                        f"{len(text)} chars)"
+                    )
+                except NoAudioReceived:
+                    last_err = NoAudioReceived(
+                        "No audio was received. "
+                        "Please verify that your parameters are correct."
+                    )
+                except Exception:
+                    raise  # non-retryable (network errors bubble to tenacity)
+
+                # Exponential backoff before next attempt
+                if attempt < 4:
+                    delay = 5 * (attempt + 1)  # 5s, 10s, 15s, 20s
+                    await asyncio.sleep(delay)
+
+            raise last_err  # type: ignore[misc]
+
+        logger.debug(f"Edge TTS синтез: {len(text)} символов")
+        asyncio.run(_run())
+        logger.debug(f"Edge TTS синтез завершён: {out_path}")
+
+        # Rate limiting between requests
+        if settings.edge_request_delay_ms > 0:
+            time.sleep(settings.edge_request_delay_ms / 1000.0)
 
     def _hf_vits_to_file(self, text: str, out_path: Path) -> None:
         PCM_16BIT_MAX = 32767.0

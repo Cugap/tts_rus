@@ -38,6 +38,13 @@ class Settings(BaseSettings):
     audio_trim_silence: bool = True     # Обрезка тишины в начале/конце
     audio_trim_threshold_db: float = -40.0  # Порог тишины в dB
 
+    # Edge TTS Settings (Microsoft Neural voices via edge-tts)
+    edge_voice: str = "ru-RU-DmitryNeural"  # Dmitry works reliably
+    edge_output_format: str = "audio-24khz-96kbitrate-mono-mp3"
+    edge_request_delay_ms: int = 10000  # 10s between requests to avoid rate limiting
+    edge_max_chars_per_chunk: int = 2400   # Smaller chunks are more reliable
+    edge_request_timeout_s: int = 60      # Max time per synthesis request
+
     # Concat Settings (склеивание всех частей в один файл)
     concat_enabled: bool = True
     concat_filename: str = "{book_name}_full.mp3"

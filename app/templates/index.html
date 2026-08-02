@@ -14,7 +14,7 @@
     .mono { font-family: Consolas, monospace; }
     .error-list { margin: 8px 0 0; padding-left: 20px; color: #a40000; }
     .hint { color: #555; font-size: 13px; }
-    .xtts-only { display: none; }
+    .engine-param { display: none; }
   </style>
 </head>
 <body>
@@ -41,18 +41,18 @@
       Скорость
       <input id="speed" type="number" min="0.5" max="2.0" step="0.1" value="1.0" />
     </label>
-    <label>
+    <label class="engine-param" id="gpu-label">
       Использовать GPU
       <select id="use-gpu">
         <option value="true">Да</option>
         <option value="false">Нет</option>
       </select>
     </label>
-    <label class="xtts-only" style="display:flex;flex-direction:row;align-items:center;gap:6px;font-size:13px;padding:4px 0" id="deepspeed-label">
+    <label class="engine-param" id="deepspeed-label">
       <input id="deepspeed-check" type="checkbox" />
       DeepSpeed (2-4x ускорение, только NVIDIA GPU)
     </label>
-    <label class="xtts-only" style="display:flex;flex-direction:row;align-items:center;gap:6px;font-size:13px;padding:4px 0" id="lowvram-label">
+    <label class="engine-param" id="lowvram-label">
       <input id="lowvram-check" type="checkbox" />
       Low VRAM (экономия видеопамяти, медленнее)
     </label>
@@ -118,24 +118,29 @@
       const engineSelect = document.getElementById("engine-id");
       const speakerSelect = document.getElementById("speaker-id");
       const selectedEngine = engineSelect.value;
+      const gpuLabel = document.getElementById("gpu-label");
       const deepspeedLabel = document.getElementById("deepspeed-label");
       const lowvramLabel = document.getElementById("lowvram-label");
       const gpuSelect = document.getElementById("use-gpu");
 
       speakerSelect.innerHTML = "";
 
-      // Compute visibility once
+      // Engines that have local models and can use GPU
+      const gpuEngines = new Set(["xtts", "hf_vits_local"]);
+      const isGPUEngine = gpuEngines.has(selectedEngine);
       const isXTTS = selectedEngine === "xtts";
       const deepspeedAvail = !!(enginesData["xtts"] && enginesData["xtts"].deepspeed_available);
       const gpuOn = gpuSelect.value === "true";
 
+      // "auto" mode: hide all engine-specific params (we don't know which will be used)
       if (selectedEngine === "auto") {
         const opt = document.createElement("option");
         opt.value = "0";
         opt.textContent = "По умолчанию";
         speakerSelect.appendChild(opt);
-        deepspeedLabel.classList.add("xtts-only");
-        lowvramLabel.classList.add("xtts-only");
+        gpuLabel.classList.add("engine-param");
+        deepspeedLabel.classList.add("engine-param");
+        lowvramLabel.classList.add("engine-param");
         return;
       }
 
@@ -148,18 +153,25 @@
         speakerSelect.appendChild(opt);
       });
 
-      // Show DeepSpeed only for XTTS + GPU + deepspeed available
-      if (isXTTS && deepspeedAvail && gpuOn) {
-        deepspeedLabel.classList.remove("xtts-only");
+      // GPU: only for local models (XTTS, VITS)
+      if (isGPUEngine) {
+        gpuLabel.classList.remove("engine-param");
       } else {
-        deepspeedLabel.classList.add("xtts-only");
+        gpuLabel.classList.add("engine-param");
       }
 
-      // Show Low VRAM only for XTTS + GPU
-      if (isXTTS && gpuOn) {
-        lowvramLabel.classList.remove("xtts-only");
+      // DeepSpeed: only for XTTS + GPU on + deepspeed available
+      if (isXTTS && deepspeedAvail && gpuOn) {
+        deepspeedLabel.classList.remove("engine-param");
       } else {
-        lowvramLabel.classList.add("xtts-only");
+        deepspeedLabel.classList.add("engine-param");
+      }
+
+      // Low VRAM: only for XTTS + GPU on
+      if (isXTTS && gpuOn) {
+        lowvramLabel.classList.remove("engine-param");
+      } else {
+        lowvramLabel.classList.add("engine-param");
       }
     }
 

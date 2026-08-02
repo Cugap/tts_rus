@@ -82,6 +82,14 @@ def get_engines() -> dict:
                 {"id": "1", "name": "Мужской"},
             ],
         },
+        "edge": {
+            "name": "Edge TTS (Microsoft Neural)",
+            "speakers": [
+                {"id": "ru-RU-DariyaNeural", "name": "Дария (Женский, нейтральный)"},
+                {"id": "ru-RU-SvetlanaNeural", "name": "Светлана (Женский, нейтральный)"},
+                {"id": "ru-RU-DmitryNeural", "name": "Дмитрий (Мужской, нейтральный)"},
+            ],
+        },
         "sapi": {
             "name": "Windows SAPI",
             "speakers": [{"id": "default", "name": "Системный голос"}],
