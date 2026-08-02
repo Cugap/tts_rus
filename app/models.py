@@ -22,3 +22,5 @@ class JobPayload(BaseModel):
     speed: float
     use_gpu: bool
     concat: bool = True
+    use_deepspeed: bool = False
+    low_vram: bool = False

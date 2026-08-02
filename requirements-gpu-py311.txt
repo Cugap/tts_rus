@@ -12,3 +12,8 @@ soundfile>=0.12,<2.0
 #   xtts_venv\Scripts\pip install coqui-tts torch torchaudio
 # Then set XTTS_PYTHON env var to xtts_venv\Scripts\python.exe
 # coqui-tts>=0.27,<1.0
+
+# DeepSpeed — 2-4x ускорение инференса XTTS (только NVIDIA GPU)
+# Требует совместимые версии Python, PyTorch и CUDA.
+# Предкомпилированные wheel для Windows: https://github.com/erew123/alltalk_tts/releases
+# deepspeed>=0.16,<1.0

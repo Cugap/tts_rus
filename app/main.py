@@ -56,10 +56,24 @@ def get_engines() -> dict:
             rel = str(wav.relative_to(speakers_dir.parent))
             wav_speakers.append({"id": rel, "name": name})
 
+    # Check DeepSpeed availability
+    deepspeed_available = False
+    try:
+        import torch
+        if torch.cuda.is_available():
+            try:
+                import deepspeed  # noqa: F401
+                deepspeed_available = True
+            except ImportError:
+                pass
+    except Exception:
+        pass
+
     return {
         "xtts": {
             "name": "XTTS v2 (Клонирование голоса)",
             "speakers": wav_speakers if wav_speakers else [{"id": "speakers/my_voice.wav", "name": "My Voice"}],
+            "deepspeed_available": deepspeed_available,
         },
         "hf_vits_local": {
             "name": "VITS (Локальная модель)",
@@ -113,6 +127,8 @@ async def create_job(
     speed: float = Form(default=1.0),
     use_gpu: bool = Form(default=True),
     concat: bool = Form(default=True),
+    use_deepspeed: bool = Form(default=False),
+    low_vram: bool = Form(default=False),
 ) -> dict:
     if not file.filename:
         raise HTTPException(status_code=400, detail="Filename is required.")
@@ -137,7 +153,9 @@ async def create_job(
 
     logger.info(f"Received file {file.filename}, submitting job...")
     job_id = runner.submit(
-        source_path=upload_path, engine=engine, voice=speaker, speed=speed, use_gpu=use_gpu, concat=concat
+        source_path=upload_path, engine=engine, voice=speaker, speed=speed,
+        use_gpu=use_gpu, concat=concat,
+        use_deepspeed=use_deepspeed, low_vram=low_vram,
     )
     return {"job_id": job_id}
 

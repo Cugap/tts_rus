@@ -35,7 +35,11 @@ class JobRunner:
         self._thread = threading.Thread(target=self._run_loop, daemon=True)
         self._thread.start()
 
-    def submit(self, source_path: Path, engine: str, voice: str, speed: float, use_gpu: bool, concat: bool = True) -> str:
+    def submit(
+        self, source_path: Path, engine: str, voice: str, speed: float,
+        use_gpu: bool, concat: bool = True,
+        use_deepspeed: bool = False, low_vram: bool = False,
+    ) -> str:
         job_id = str(uuid.uuid4())
         output_dir = self._allocate_output_dir(source_path.stem)
 
@@ -47,6 +51,8 @@ class JobRunner:
             speed=speed,
             use_gpu=use_gpu,
             concat=concat,
+            use_deepspeed=use_deepspeed,
+            low_vram=low_vram,
         )
 
         payload = JobPayload(
@@ -58,6 +64,8 @@ class JobRunner:
             speed=speed,
             use_gpu=use_gpu,
             concat=concat,
+            use_deepspeed=use_deepspeed,
+            low_vram=low_vram,
         )
         self._queue.put(payload)
         logger.info(f"Job {job_id} submitted and added to queue.")
@@ -156,6 +164,8 @@ class JobRunner:
         voice = payload.voice
         speed = payload.speed
         use_gpu = payload.use_gpu
+        use_deepspeed = payload.use_deepspeed
+        low_vram = payload.low_vram
 
         logger.info(f"Starting job {job_id} for {source_path}")
         update_job(job_id, status=JobStatus.RUNNING, progress=0.0, error="")
@@ -164,7 +174,10 @@ class JobRunner:
         if not chapters:
             raise ValueError("Book text is empty after parsing.")
 
-        engine = TTSEngine(engine=engine_name, voice=voice, speed=speed, use_gpu=use_gpu)
+        engine = TTSEngine(
+            engine=engine_name, voice=voice, speed=speed,
+            use_gpu=use_gpu, use_deepspeed=use_deepspeed, low_vram=low_vram,
+        )
         is_xtts = engine.engine_mode == "xtts"
 
         # Plan: list of (chapter_num, part_num, sub_part_num, raw_text)

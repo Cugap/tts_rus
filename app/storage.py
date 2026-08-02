@@ -38,6 +38,16 @@ def init_db() -> None:
             conn.execute("ALTER TABLE jobs ADD COLUMN concat INTEGER NOT NULL DEFAULT 1")
         except Exception:
             pass  # Column already exists
+        # Migration: add use_deepspeed column
+        try:
+            conn.execute("ALTER TABLE jobs ADD COLUMN use_deepspeed INTEGER NOT NULL DEFAULT 0")
+        except Exception:
+            pass
+        # Migration: add low_vram column
+        try:
+            conn.execute("ALTER TABLE jobs ADD COLUMN low_vram INTEGER NOT NULL DEFAULT 0")
+        except Exception:
+            pass
         conn.commit()
 
 
@@ -49,12 +59,15 @@ def insert_job(
     speed: float,
     use_gpu: bool,
     concat: bool = True,
+    use_deepspeed: bool = False,
+    low_vram: bool = False,
 ) -> None:
     with get_conn() as conn:
         conn.execute(
             """
-            INSERT INTO jobs (id, source_path, output_dir, voice, speed, use_gpu, concat, status, progress, error, meta_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO jobs (id, source_path, output_dir, voice, speed, use_gpu, concat,
+                              use_deepspeed, low_vram, status, progress, error, meta_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 job_id,
@@ -64,6 +77,8 @@ def insert_job(
                 speed,
                 int(use_gpu),
                 int(concat),
+                int(use_deepspeed),
+                int(low_vram),
                 JobStatus.PENDING.value,
                 0.0,
                 None,

@@ -27,6 +27,12 @@ class Settings(BaseSettings):
     xtts_top_p: float = 0.80             # Чуть строже nucleus sampling
     xtts_repetition_penalty: float = 20.0  # Агрессивная защита от зацикливания
 
+    # DeepSpeed — 2-4x ускорение XTTS на NVIDIA GPU
+    use_deepspeed: bool = False
+
+    # Low VRAM — модель на CPU, перемещается на GPU только для инференса
+    low_vram: bool = False
+
     # Audio post-processing
     audio_normalize_peak: bool = True   # Нормализация пиковой громкости
     audio_trim_silence: bool = True     # Обрезка тишины в начале/конце

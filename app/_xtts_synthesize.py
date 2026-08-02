@@ -119,7 +119,7 @@ def synthesize(
     repetition_penalty: float = 20.0,
     speed: float = 1.0,
 ) -> None:
-    """Run XTTS synthesis with configurable generation parameters."""
+    """Run XTTS synthesis with configurable generation parameters (high-level API)."""
     from TTS.api import TTS  # type: ignore
 
     tts = TTS(model_path=model_dir, config_path=str(Path(model_dir) / "config.json"))
@@ -136,6 +136,82 @@ def synthesize(
     )
 
 
+def synthesize_deepspeed(
+    model_dir: str,
+    speaker_wav: str,
+    output_path: str,
+    text: str,
+    *,
+    temperature: float = 0.65,
+    top_k: int = 30,
+    top_p: float = 0.80,
+    repetition_penalty: float = 20.0,
+    speed: float = 1.0,
+    low_vram: bool = False,
+) -> None:
+    """Run XTTS synthesis with DeepSpeed inference (low-level Xtts API)."""
+    import numpy as np
+    import torch
+    import wave as _wave
+
+    from TTS.tts.configs.xtts_config import XttsConfig
+    from TTS.tts.models.xtts import Xtts
+
+    config = XttsConfig()
+    config.load_json(str(Path(model_dir) / "config.json"))
+
+    model = Xtts.init_from_config(config)
+    model.load_checkpoint(config, checkpoint_dir=model_dir, eval=True, use_deepspeed=True)
+
+    if not low_vram:
+        model.cuda()
+    model.eval()
+
+    # Compute speaker conditioning latents
+    gpt_cond_latent, speaker_embedding = model.get_conditioning_latents(
+        audio_path=[speaker_wav],
+    )
+
+    try:
+        if low_vram:
+            model.cuda()
+
+        device = next(model.parameters()).device
+        gpt_cond_latent = gpt_cond_latent.to(device)
+        speaker_embedding = speaker_embedding.to(device)
+
+        with torch.no_grad():
+            outputs = model.inference(
+                text=text,
+                language="ru",
+                gpt_cond_latent=gpt_cond_latent,
+                speaker_embedding=speaker_embedding,
+                temperature=temperature,
+                top_k=top_k,
+                top_p=top_p,
+                repetition_penalty=repetition_penalty,
+                speed=speed,
+            )
+
+        wav = outputs["wav"]
+        if torch.is_tensor(wav):
+            wav = wav.detach().cpu().numpy()
+        wav = np.squeeze(wav)
+        wav_int16 = (wav * 32767.0).clip(-32768, 32767).astype(np.int16)
+        pcm_bytes = wav_int16.tobytes()
+
+        with _wave.open(output_path, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(24000)
+            wf.writeframes(pcm_bytes)
+
+    finally:
+        if low_vram:
+            model.to("cpu")
+            torch.cuda.empty_cache()
+
+
 def main() -> None:
     if len(sys.argv) == 2 and sys.argv[1] == "--check":
         check()
@@ -144,28 +220,47 @@ def main() -> None:
     if len(sys.argv) < 5:
         print(
             "Usage: python _xtts_synthesize.py <model_dir> <speaker_wav> <output_path> <text> "
-            "[temperature] [top_k] [top_p] [repetition_penalty] [speed]",
+            "[temperature] [top_k] [top_p] [repetition_penalty] [speed] "
+            "[--deepspeed] [--low-vram]",
             file=sys.stderr,
         )
         sys.exit(1)
 
-    model_dir = sys.argv[1]
-    speaker_wav = sys.argv[2]
-    output_path = sys.argv[3]
-    text = sys.argv[4]
+    # Parse flags from the end of the argument list
+    use_deepspeed = False
+    low_vram = False
+    args = list(sys.argv[1:])
+    while args and args[-1].startswith("--"):
+        flag = args.pop()
+        if flag == "--deepspeed":
+            use_deepspeed = True
+        elif flag == "--low-vram":
+            low_vram = True
 
-    # Optional generation parameters (passed from tts_engine.py for subprocess path)
+    if len(args) < 4:
+        print(
+            "ERROR: insufficient positional arguments after flag parsing",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    model_dir = args[0]
+    speaker_wav = args[1]
+    output_path = args[2]
+    text = args[3]
+
+    # Optional generation parameters
     kwargs: dict = {}
-    if len(sys.argv) > 5:
-        kwargs["temperature"] = float(sys.argv[5])
-    if len(sys.argv) > 6:
-        kwargs["top_k"] = int(sys.argv[6])
-    if len(sys.argv) > 7:
-        kwargs["top_p"] = float(sys.argv[7])
-    if len(sys.argv) > 8:
-        kwargs["repetition_penalty"] = float(sys.argv[8])
-    if len(sys.argv) > 9:
-        kwargs["speed"] = float(sys.argv[9])
+    if len(args) > 4:
+        kwargs["temperature"] = float(args[4])
+    if len(args) > 5:
+        kwargs["top_k"] = int(args[5])
+    if len(args) > 6:
+        kwargs["top_p"] = float(args[6])
+    if len(args) > 7:
+        kwargs["repetition_penalty"] = float(args[7])
+    if len(args) > 8:
+        kwargs["speed"] = float(args[8])
 
     # Validate args
     if not Path(model_dir).exists():
@@ -175,7 +270,11 @@ def main() -> None:
         print(f"ERROR: speaker_wav not found: {speaker_wav}", file=sys.stderr)
         sys.exit(1)
 
-    synthesize(model_dir, speaker_wav, output_path, text, **kwargs)
+    if use_deepspeed:
+        kwargs["low_vram"] = low_vram
+        synthesize_deepspeed(model_dir, speaker_wav, output_path, text, **kwargs)
+    else:
+        synthesize(model_dir, speaker_wav, output_path, text, **kwargs)
 
 
 if __name__ == "__main__":

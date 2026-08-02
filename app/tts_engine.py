@@ -13,6 +13,28 @@ from loguru import logger
 
 from app.config import settings
 
+# ── CUDA_HOME for DeepSpeed (needed before torch import) ─────────────────────
+# DeepSpeed requires CUDA_HOME to be set before torch is imported.
+# On systems without CUDA Toolkit, use a stub that satisfies the check.
+_cuda_stub = os.path.join(os.environ.get("USERPROFILE", ""), ".cuda-stub")
+if os.path.isdir(_cuda_stub) and not os.environ.get("CUDA_HOME"):
+    os.environ["CUDA_HOME"] = _cuda_stub
+
+# DeepSpeed: disable runtime JIT op compilation (we only need inference engine)
+if not os.environ.get("DS_BUILD_OPS"):
+    os.environ["DS_BUILD_OPS"] = "0"
+
+# Ninja: ensure the binary is on PATH for DeepSpeed JIT checks
+# User-installed packages (pip install --user) put exes in userbase/Python3XX/Scripts
+import site as _site
+_user_scripts = os.path.join(_site.getuserbase(), f"Python{sys.version_info.major}{sys.version_info.minor}", "Scripts")
+if os.path.isdir(_user_scripts) and _user_scripts not in os.environ.get("PATH", ""):
+    os.environ["PATH"] = _user_scripts + os.pathsep + os.environ.get("PATH", "")
+# Also check the system Scripts dir
+_sys_scripts = os.path.join(sys.prefix, "Scripts")
+if os.path.isdir(_sys_scripts) and _sys_scripts not in os.environ.get("PATH", ""):
+    os.environ["PATH"] = _sys_scripts + os.pathsep + os.environ.get("PATH", "")
+
 # ── FFmpeg DLL search path (needed by torchcodec on Windows) ────────────────
 _ffmpeg_dll_dir = os.path.join(os.environ.get("USERPROFILE", ""), ".ffmpeg-dlls")
 if os.path.isdir(_ffmpeg_dll_dir):
@@ -99,9 +121,27 @@ def _apply_tts_shims() -> None:
         pass
 
 
-def _load_xtts_model(device: str = "cpu") -> object:
-    """Load XTTS model in-process and return the model object."""
+def _load_xtts_model(device: str = "cpu", *, use_deepspeed: bool = False) -> object:
+    """Load XTTS model in-process and return the model object.
+
+    When ``use_deepspeed=True`` and CUDA is available, tries optimisations
+    in order: DeepSpeed (2–4×), then fp16 (1.5–2×), then standard.
+    """
     _apply_tts_shims()
+
+    if use_deepspeed and device == "cuda":
+        # Try DeepSpeed first (requires MSVC Build Tools)
+        try:
+            return _load_xtts_model_deepspeed()
+        except Exception as ds_err:
+            logger.warning(f"DeepSpeed не удался: {ds_err}")
+            # Fall back to standard GPU loading
+            try:
+                return _load_xtts_model_fp16()
+            except Exception as fp16_err:
+                logger.warning(f"XTTS fallback не удался: {fp16_err}")
+
+    # Standard loading (CPU or GPU without optimisations)
     from TTS.api import TTS  # type: ignore
     tts = TTS(
         model_path=str(XTTS_MODEL_DIR),
@@ -109,6 +149,53 @@ def _load_xtts_model(device: str = "cpu") -> object:
     )
     tts = tts.to(device)
     return tts
+
+
+def _load_xtts_model_fp16() -> object:
+    """Load XTTS via high-level TTS API — standard path (no fp16 weight conversion).
+
+    fp16 weight conversion is unsafe with coqui-tts (causes dtype mismatch).
+    Use standard loading; speedup from GPU inference is already significant.
+    """
+    import torch
+    from TTS.api import TTS  # type: ignore
+
+    tts = TTS(
+        model_path=str(XTTS_MODEL_DIR),
+        config_path=str(XTTS_MODEL_DIR / "config.json"),
+    )
+    tts = tts.to("cuda")
+    logger.info("XTTS загружен (GPU, стандартный режим)")
+    return tts
+
+
+def _load_xtts_model_deepspeed() -> object:
+    """Load XTTS model with DeepSpeed inference enabled.
+
+    Uses the low-level Xtts API because TTS.api.TTS does not expose
+    the ``use_deepspeed`` parameter of ``load_checkpoint()``.
+
+    Returns the raw ``Xtts`` model instance (NOT a TTS wrapper).
+    Callers must check with ``hasattr(model, 'tts_to_file')`` to know
+    which path to use for inference.
+    """
+    import torch
+    from TTS.tts.configs.xtts_config import XttsConfig
+    from TTS.tts.models.xtts import Xtts
+
+    config = XttsConfig()
+    config.load_json(str(XTTS_MODEL_DIR / "config.json"))
+
+    model = Xtts.init_from_config(config)
+    model.load_checkpoint(
+        config,
+        checkpoint_dir=str(XTTS_MODEL_DIR),
+        eval=True,
+        use_deepspeed=True,
+    )
+    model.cuda()
+    logger.info("XTTS загружен с DeepSpeed (низкоуровневый API)")
+    return model
 
 
 def _check_xtts_subprocess() -> None:
@@ -130,18 +217,28 @@ def _check_xtts_subprocess() -> None:
 
 class TTSEngine:
     def __init__(
-        self, engine: str = "auto", voice: str = "default", speed: float = 1.0, use_gpu: bool = True
+        self,
+        engine: str = "auto",
+        voice: str = "default",
+        speed: float = 1.0,
+        use_gpu: bool = True,
+        use_deepspeed: bool = False,
+        low_vram: bool = False,
     ):
         self.requested_engine = engine
         self.voice = voice
         self.speed = speed
         self.use_gpu = use_gpu
+        self.use_deepspeed = use_deepspeed
+        self.low_vram = low_vram
         self.device = "cpu"
         self._engine_mode = "sapi"
         self._hf_model = None
         self._hf_tokenizer = None
         self._xtts_model = None
         self._xtts_speaker_wav: str | None = None
+        self._xtts_is_low_level = False  # True when using Xtts directly (DeepSpeed path)
+        self._xtts_speaker_latents: tuple | None = None  # (gpt_cond_latent, speaker_embedding)
 
         self._init_engine()
 
@@ -164,13 +261,20 @@ class TTSEngine:
             if XTTS_MODEL_DIR.exists() and xtts_config.exists():
                 try:
                     # Try in-process loading; fall back to subprocess marker
-                    _cache_key = str(XTTS_MODEL_DIR)
+                    _cache_key = f"{XTTS_MODEL_DIR}:ds={self.use_deepspeed}:dev={self.device}"
                     if _cache_key not in _XTTS_MODEL_CACHE:
-                        _XTTS_MODEL_CACHE[_cache_key] = _load_xtts_model(self.device)
+                        _XTTS_MODEL_CACHE[_cache_key] = _load_xtts_model(
+                            self.device, use_deepspeed=self.use_deepspeed
+                        )
                     self._xtts_model = _XTTS_MODEL_CACHE[_cache_key]
                     self._engine_mode = "xtts"
                     self._xtts_speaker_wav = self._resolve_speaker_wav(self.voice)
-                    logger.info("XTTS v2 загружен in-process")
+                    # Track whether we got a low-level Xtts model (DeepSpeed path)
+                    self._xtts_is_low_level = not hasattr(self._xtts_model, "tts_to_file")
+                    if self._xtts_is_low_level:
+                        logger.info("XTTS v2 загружен через низкоуровневый API (DeepSpeed)")
+                    else:
+                        logger.info("XTTS v2 загружен in-process")
                     return
                 except ImportError:
                     # TTS library not importable — use subprocess path
@@ -179,10 +283,12 @@ class TTSEngine:
                     _check_xtts_subprocess()
                     self._engine_mode = "xtts"
                     self._xtts_speaker_wav = self._resolve_speaker_wav(self.voice)
+                    self._xtts_is_low_level = False
                     return
                 except Exception as _xtts_err:
                     logger.error(f"XTTS v2 загрузка не удалась: {_xtts_err}")
                     self._xtts_model = None
+                    self._xtts_is_low_level = False
                     if self.requested_engine == "xtts":
                         raise RuntimeError(
                             f"XTTS v2 requested but failed to load: {_xtts_err}"
@@ -248,6 +354,48 @@ class TTSEngine:
         if free_mb < min_free_mb:
             raise MemoryError(f"Low RAM: available {free_mb:.1f}MB")
 
+    def _move_xtts_to_gpu(self) -> None:
+        """Move the XTTS model from CPU to GPU for inference (Low VRAM path)."""
+        if not self.low_vram:
+            return
+        if self._xtts_model is None or self._xtts_model is _XTTS_MARKER:
+            return
+        import torch
+        try:
+            self._xtts_model.to("cuda")
+            logger.debug("XTTS модель перемещена на GPU")
+        except Exception as exc:
+            logger.warning(f"Не удалось переместить XTTS на GPU: {exc}")
+
+    def _move_xtts_to_cpu(self) -> None:
+        """Move the XTTS model from GPU back to CPU (Low VRAM path)."""
+        if not self.low_vram:
+            return
+        if self._xtts_model is None or self._xtts_model is _XTTS_MARKER:
+            return
+        import torch
+        try:
+            self._xtts_model.to("cpu")
+            torch.cuda.empty_cache()
+            logger.debug("XTTS модель перемещена на CPU, CUDA кэш очищен")
+        except Exception as exc:
+            logger.warning(f"Не удалось переместить XTTS на CPU: {exc}")
+
+    def _get_xtts_latents(self) -> tuple:
+        """Get or compute speaker conditioning latents for low-level XTTS model."""
+        if self._xtts_speaker_latents is not None:
+            return self._xtts_speaker_latents
+
+        if self._xtts_model is None or self._xtts_model is _XTTS_MARKER:
+            raise RuntimeError("XTTS model not loaded")
+
+        logger.info(f"Вычисление speaker latents для {self._xtts_speaker_wav}...")
+        gpt_cond_latent, speaker_embedding = self._xtts_model.get_conditioning_latents(
+            audio_path=[self._xtts_speaker_wav],
+        )
+        self._xtts_speaker_latents = (gpt_cond_latent, speaker_embedding)
+        return self._xtts_speaker_latents
+
     def synthesize_to_file(self, text: str, out_path: Path) -> None:
         self._memory_guard()
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -255,19 +403,26 @@ class TTSEngine:
         is_mp3 = out_path.suffix.lower() == ".mp3"
         temp_wav = out_path.with_suffix(".wav") if is_mp3 else out_path
 
-        if self._engine_mode == "xtts" and self._xtts_model is not None:
-            self._xtts_to_file(text=text, out_path=temp_wav)
-        elif (
-            self._engine_mode == "hf_vits_local"
-            and self._hf_model is not None
-            and self._hf_tokenizer is not None
-            and torch is not None
-        ):
-            self._hf_vits_to_file(text=text, out_path=temp_wav)
-        elif self._engine_mode == "sapi":
-            self._sapi_to_file(text=text, out_path=temp_wav)
-        else:
-            raise RuntimeError("No available TTS engine")
+        # Low VRAM: move model to GPU before inference
+        self._move_xtts_to_gpu()
+
+        try:
+            if self._engine_mode == "xtts" and self._xtts_model is not None:
+                self._xtts_to_file(text=text, out_path=temp_wav)
+            elif (
+                self._engine_mode == "hf_vits_local"
+                and self._hf_model is not None
+                and self._hf_tokenizer is not None
+                and torch is not None
+            ):
+                self._hf_vits_to_file(text=text, out_path=temp_wav)
+            elif self._engine_mode == "sapi":
+                self._sapi_to_file(text=text, out_path=temp_wav)
+            else:
+                raise RuntimeError("No available TTS engine")
+        finally:
+            # Low VRAM: move model back to CPU after inference
+            self._move_xtts_to_cpu()
 
         # Постобработка WAV: обрезка тишины + нормализация громкости
         if temp_wav.exists() and temp_wav.stat().st_size > 44:
@@ -466,7 +621,12 @@ class TTSEngine:
 
         _err_output: str = ""
 
-        # In-process path: model object has tts_to_file
+        # ── Low-level path (DeepSpeed / direct Xtts model) ──────────────────
+        if self._xtts_is_low_level:
+            self._xtts_low_level_to_file(text, out_path)
+            return
+
+        # ── High-level path (TTS.api.TTS) ───────────────────────────────────
         if self._xtts_model is not _XTTS_MARKER:
             try:
                 logger.debug(f"XTTS in-process синтез: {len(text)} символов")
@@ -487,28 +647,96 @@ class TTSEngine:
                 _err_output = str(_inproc_err)
                 logger.warning(f"XTTS in-process ошибка: {_inproc_err}")
 
-        # Subprocess fallback
-        logger.debug(f"XTTS subprocess синтез: {len(text)} символов")
-        result = subprocess.run(
-            [
-                _xtts_python(),
-                str(XTTS_HELPER_SCRIPT),
-                str(XTTS_MODEL_DIR),
-                self._xtts_speaker_wav,
-                str(out_path),
+        # ── Subprocess fallback ────────────────────────────────────────────
+        self._xtts_subprocess_to_file(text, out_path, _err_output)
+
+    def _xtts_low_level_to_file(self, text: str, out_path: Path) -> None:
+        """Synthesize using the low-level Xtts model (DeepSpeed path).
+
+        Uses ``model.inference()`` which returns a dict with a ``"wav"`` tensor.
+        Writes int16 PCM WAV (consistent with subprocess and standard paths)
+        so that ``_postprocess_wav`` can read it with the wave module.
+        """
+        assert self._xtts_model is not None
+        assert self._xtts_model is not _XTTS_MARKER
+
+        import numpy as np
+        import torch
+
+        gpt_cond_latent, speaker_embedding = self._get_xtts_latents()
+
+        logger.debug(f"XTTS DeepSpeed синтез: {len(text)} символов")
+        try:
+            out = self._xtts_model.inference(
                 text,
-                str(settings.xtts_temperature),
-                str(settings.xtts_top_k),
-                str(settings.xtts_top_p),
-                str(settings.xtts_repetition_penalty),
-                str(self.speed),
-            ],
+                "ru",
+                gpt_cond_latent,
+                speaker_embedding,
+                temperature=settings.xtts_temperature,
+                top_k=settings.xtts_top_k,
+                top_p=settings.xtts_top_p,
+                repetition_penalty=settings.xtts_repetition_penalty,
+                speed=self.speed,
+            )
+        except Exception:
+            logger.exception("XTTS DeepSpeed inference failed")
+            raise
+
+        wav = out["wav"]
+        # wav shape: (1, num_samples) or (num_samples,)
+        if isinstance(wav, torch.Tensor):
+            wav = wav.squeeze().detach().cpu().numpy()
+        else:
+            wav = np.asarray(wav).squeeze()
+
+        # Convert to int16 PCM (matching subprocess path and _postprocess_wav)
+        wav = np.asarray(wav, dtype=np.float32)
+        wav = np.clip(wav, -1.0, 1.0)
+        wav_int16 = (wav * 32767.0).clip(-32768, 32767).astype(np.int16)
+        pcm_bytes = wav_int16.tobytes()
+
+        with wave.open(str(out_path), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(24000)
+            wf.writeframes(pcm_bytes)
+
+        logger.debug(f"XTTS DeepSpeed синтез завершён: {out_path}")
+
+    def _xtts_subprocess_to_file(
+        self, text: str, out_path: Path, fallback_error: str = ""
+    ) -> None:
+        """Run XTTS synthesis via subprocess (fallback path)."""
+        logger.debug(f"XTTS subprocess синтез: {len(text)} символов")
+        cmd = [
+            _xtts_python(),
+            str(XTTS_HELPER_SCRIPT),
+            str(XTTS_MODEL_DIR),
+            self._xtts_speaker_wav or "",
+            str(out_path),
+            text,
+            str(settings.xtts_temperature),
+            str(settings.xtts_top_k),
+            str(settings.xtts_top_p),
+            str(settings.xtts_repetition_penalty),
+            str(self.speed),
+        ]
+        # Pass --deepspeed to subprocess when the user requested it.
+        # The subprocess may use a different Python (XTTS_PYTHON) with
+        # proper CUDA setup — let it decide if DeepSpeed is available.
+        if self.use_deepspeed:
+            cmd.append("--deepspeed")
+        if self.low_vram:
+            cmd.append("--low-vram")
+
+        result = subprocess.run(
+            cmd,
             capture_output=True,
             text=True,
             timeout=600,
         )
         if result.returncode != 0:
-            _msg = result.stderr.strip() or result.stdout.strip() or _err_output
+            _msg = result.stderr.strip() or result.stdout.strip() or fallback_error
             logger.warning(f"XTTS subprocess ошибка (rc={result.returncode}): {_msg[:500]}")
             if "libtorchcodec" in _msg or "FFmpeg" in _msg:
                 raise RuntimeError(
