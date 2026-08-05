@@ -42,8 +42,9 @@ class Settings(BaseSettings):
     edge_voice: str = "ru-RU-DmitryNeural"  # Dmitry works reliably
     edge_output_format: str = "audio-24khz-96kbitrate-mono-mp3"
     edge_request_delay_ms: int = 10000  # 10s between requests to avoid rate limiting
-    edge_max_chars_per_chunk: int = 2400   # Smaller chunks are more reliable
-    edge_request_timeout_s: int = 60      # Max time per synthesis request
+    edge_max_chars_per_chunk: int = 2500   # Smaller chunks are more reliable
+    edge_request_timeout_s: int = 45      # Max time per synthesis request
+    edge_max_retries: int = 10           # Max retry attempts per chunk
 
     # Concat Settings (склеивание всех частей в один файл)
     concat_enabled: bool = True

@@ -567,6 +567,9 @@ class TTSEngine:
     # Per-class state: warmup flag + lock (one warmup across all instances)
     _edge_warmed_up = False
     _edge_warmup_lock = None
+    # Voices that returned NoAudioReceived too many times — skip for
+    # the rest of the session (cleared on process restart).
+    _EDGE_BLACKLISTED_VOICES: set[str] = set()
 
     @classmethod
     def _edge_warmup(cls) -> None:
@@ -575,8 +578,12 @@ class TTSEngine:
         The first few requests to Microsoft's TTS service often return
         ``NoAudioReceived``.  4-5 warmup calls (short text, discarded)
         reliably establish the connection so real synthesis succeeds.
+
+        Rotates through fallback voices so we warm up more than one
+        backend shard — useful when the primary voice is degraded.
         """
         import asyncio
+        import random
         import tempfile
         import threading
 
@@ -589,31 +596,43 @@ class TTSEngine:
             if cls._edge_warmed_up:
                 return
 
-            voice = settings.edge_voice
+            primary_voice = settings.edge_voice
+            warmup_voices: list[str] = [primary_voice]
+            for v in cls._EDGE_FALLBACK_VOICES:
+                if v != primary_voice:
+                    warmup_voices.append(v)
 
             async def _warmup() -> None:
-                # Send 5 rapid short requests — first ~4 usually fail,
-                # then the service starts accepting real synthesis.
                 warmup_ok = 0
-                for i in range(5):
+                total_attempts = 6  # 2 rounds × 3 voices, or 6 on primary
+
+                for i in range(total_attempts):
+                    # Rotate voices: every 2nd attempt switch voice.
+                    voice = warmup_voices[(i // 2) % len(warmup_voices)]
                     try:
                         communicate = edge_tts.Communicate("Тест.", voice)
                         with tempfile.NamedTemporaryFile(
                             suffix=".mp3", delete=True
                         ) as tmp:
-                            await communicate.save(tmp.name)
+                            await asyncio.wait_for(
+                                communicate.save(tmp.name), timeout=15.0,
+                            )
                         warmup_ok += 1
                     except Exception:
                         pass
-                    if i < 4:
-                        await asyncio.sleep(1.0)
+                    if i < total_attempts - 1:
+                        # Small jittered delay between warmup pings.
+                        await asyncio.sleep(random.uniform(0.8, 1.5))
 
                 if warmup_ok > 0:
                     logger.info(
-                        f"Edge TTS connection warmed up ({warmup_ok}/5 ok)"
+                        f"Edge TTS connection warmed up ({warmup_ok}/{total_attempts} ok)"
                     )
                 else:
-                    logger.warning("Edge TTS warmup: all 5 attempts failed")
+                    logger.warning(
+                        f"Edge TTS warmup: all {total_attempts} attempts failed "
+                        f"— синтез будет продолжаться с ретраями"
+                    )
 
             try:
                 asyncio.run(_warmup())
@@ -622,40 +641,86 @@ class TTSEngine:
             finally:
                 cls._edge_warmed_up = True  # Proceed regardless
 
+    # Voices to rotate through when the primary fails.
+    # Microsoft has multiple Russian neural voices — different voices
+    # often hit different backend shards, bypassing per-shard throttling.
+    _EDGE_FALLBACK_VOICES: tuple[str, ...] = (
+        "ru-RU-SvetlanaNeural",
+    )
+
     def _edge_to_file(self, text: str, out_path: Path) -> None:
-        """Synthesize text to audio using Microsoft Edge TTS (cloud)."""
+        """Synthesize text to audio using Microsoft Edge TTS (cloud).
+
+        Retry strategy (up to 10 attempts):
+          - Jittered exponential backoff so requests don't thundering-herd.
+          - Voice rotation — switch to a fallback voice after 3 failures.
+          - Voice blacklisting — after 2 NoAudioReceived on the same voice,
+            skip it for the rest of the session.
+          - Cool-down — after 5 consecutive failures, pause 45–60 s.
+          - All network-level exceptions are retried, not just timeouts.
+        """
         import asyncio
         import html
+        import random
         import time
 
         import edge_tts
-        from edge_tts.exceptions import NoAudioReceived
+        from edge_tts.exceptions import (
+            NoAudioReceived,
+            UnexpectedResponse,
+            UnknownResponse,
+            WebSocketError,
+        )
 
         # One-time connectivity warmup on first call
         if not self._edge_warmed_up:
             self._edge_warmup()
 
-        voice = self.voice if self.voice != "default" else settings.edge_voice
+        primary_voice = self.voice if self.voice != "default" else settings.edge_voice
 
-        # Prepare the payload outside the retry loop — Communicate objects
-        # are single-use (stream can only be called once).
-        if abs(self.speed - 1.0) < 0.01:
-            payload = text
-        else:
+        # Build the fallback voice list: primary + alternates (deduplicated).
+        # Skip blacklisted voices.
+        fallback_voices: list[str] = []
+        for v in [primary_voice, *self._EDGE_FALLBACK_VOICES]:
+            if v not in fallback_voices and v not in self._EDGE_BLACKLISTED_VOICES:
+                fallback_voices.append(v)
+        if not fallback_voices:
+            # All voices blacklisted — reset and try again (maybe the
+            # service recovered while we were failing).
+            logger.warning(
+                "Edge TTS: все голоса в блэклисте — сбрасываю блэклист"
+            )
+            self._EDGE_BLACKLISTED_VOICES.clear()
+            fallback_voices = [primary_voice, *self._EDGE_FALLBACK_VOICES]
+
+        #
+        # Helper: build SSML payload for a given chunk of text.
+        #
+        def _build_payload(chunk_text: str) -> str:
+            if abs(self.speed - 1.0) < 0.01:
+                return chunk_text
             rate_pct = f"{int((self.speed - 1.0) * 100):+d}%"
-            payload = (
+            return (
                 f'<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis"'
                 f' xml:lang="ru-RU">'
-                f'<prosody rate="{rate_pct}">{html.escape(text)}</prosody>'
+                f'<prosody rate="{rate_pct}">{html.escape(chunk_text)}</prosody>'
                 f'</speak>'
             )
 
         async def _run() -> None:
             last_err: Exception | None = None
             timeout = settings.edge_request_timeout_s
-            for attempt in range(5):
-                # Create a fresh Communicate object each attempt —
-                # edge_tts allows stream() only once per instance.
+            number_of_attempts = settings.edge_max_retries
+
+            consecutive_failures = 0
+            voice_idx = 0
+            # Per-voice NoAudioReceived streak for blacklisting.
+            voice_nar_streak: dict[str, int] = {}
+
+            for attempt in range(number_of_attempts):
+                voice = fallback_voices[voice_idx % len(fallback_voices)]
+                payload = _build_payload(text)
+
                 communicate = edge_tts.Communicate(payload, voice)
                 try:
                     await asyncio.wait_for(
@@ -668,21 +733,90 @@ class TTSEngine:
                         f"Edge TTS request timed out after {timeout}s"
                     )
                     logger.warning(
-                        f"Edge TTS timeout (attempt {attempt + 1}/5, "
-                        f"{len(text)} chars)"
+                        f"Edge TTS timeout (attempt {attempt + 1}/{number_of_attempts}, "
+                        f"voice={voice}, {len(text)} chars)"
                     )
+                    consecutive_failures += 1
                 except NoAudioReceived:
                     last_err = NoAudioReceived(
                         "No audio was received. "
                         "Please verify that your parameters are correct."
                     )
-                except Exception:
-                    raise  # non-retryable (network errors bubble to tenacity)
+                    logger.warning(
+                        f"Edge TTS NoAudioReceived (attempt {attempt + 1}/{number_of_attempts}, "
+                        f"voice={voice}, {len(text)} chars)"
+                    )
+                    consecutive_failures += 1
+                    # Track per-voice NoAudioReceived streak.
+                    # Blacklist after 2 consecutive failures — the voice
+                    # shard is likely degraded and won't recover this session.
+                    voice_nar_streak[voice] = voice_nar_streak.get(voice, 0) + 1
+                    if voice_nar_streak[voice] >= 2:
+                        if voice not in self._EDGE_BLACKLISTED_VOICES:
+                            self._EDGE_BLACKLISTED_VOICES.add(voice)
+                            logger.warning(
+                                f"Edge TTS: голос {voice} заблокирован "
+                                f"(NoAudioReceived ×{voice_nar_streak[voice]})"
+                            )
+                        # Force voice switch next iteration.
+                        if voice_idx < len(fallback_voices) - 1:
+                            voice_idx += 1
+                            logger.info(
+                                f"Edge TTS: принудительно переключаем голос → "
+                                f"{fallback_voices[voice_idx]}"
+                            )
+                except (UnexpectedResponse, UnknownResponse, WebSocketError) as exc:
+                    last_err = exc
+                    logger.warning(
+                        f"Edge TTS {type(exc).__name__} (attempt {attempt + 1}/{number_of_attempts}, "
+                        f"voice={voice}): {exc}"
+                    )
+                    consecutive_failures += 1
+                except OSError as exc:
+                    # Connection reset, EOF, etc. — retryable.
+                    last_err = exc
+                    logger.warning(
+                        f"Edge TTS OS error (attempt {attempt + 1}/{number_of_attempts}, "
+                        f"voice={voice}): {exc}"
+                    )
+                    consecutive_failures += 1
+                except RuntimeError as exc:
+                    # "stream can only be called once" or similar — retryable
+                    # with a fresh Communicate object next iteration.
+                    last_err = exc
+                    logger.warning(
+                        f"Edge TTS runtime error (attempt {attempt + 1}/{number_of_attempts}): {exc}"
+                    )
+                    consecutive_failures += 1
 
-                # Exponential backoff before next attempt
-                if attempt < 4:
-                    delay = 5 * (attempt + 1)  # 5s, 10s, 15s, 20s
-                    await asyncio.sleep(delay)
+                # ── Voice rotation ─────────────────────────────────────────
+                # Switch voice every 3 consecutive failures to escape
+                # a potentially degraded backend shard.
+                if consecutive_failures > 0 and consecutive_failures % 3 == 0:
+                    voice_idx += 1
+                    if voice_idx < len(fallback_voices):
+                        logger.info(
+                            f"Edge TTS: переключаем голос {voice} → {fallback_voices[voice_idx]}"
+                        )
+
+                # ── Backoff with jitter ────────────────────────────────────
+                next_attempt_number = attempt + 1
+                if next_attempt_number < number_of_attempts:
+                    base_delay = 10 * next_attempt_number  # 10, 20, …
+                    # Cool-down after many failures: let the server recover.
+                    if consecutive_failures >= 5:
+                        cool_down = random.uniform(45.0, 60.0)
+                        logger.warning(
+                            f"Edge TTS cool-down {cool_down:.0f}s после "
+                            f"{consecutive_failures} ошибок подряд"
+                        )
+                        await asyncio.sleep(cool_down)
+                        consecutive_failures = 0
+                    else:
+                        # ±25 % jitter so clients don't synchronise.
+                        jitter = random.uniform(0.5, 1.5)
+                        delay = base_delay * jitter
+                        await asyncio.sleep(delay)
 
             raise last_err  # type: ignore[misc]
 

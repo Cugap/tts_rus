@@ -92,10 +92,6 @@ class JobRunner:
             except Exception as err:  # pragma: no cover
                 logger.exception(f"Job {payload.job_id} failed with error: {err}")
                 update_job(payload.job_id, status=JobStatus.FAILED, error=str(err))
-                # Clean up partial output on failure
-                if payload.output_dir.exists():
-                    import shutil
-                    shutil.rmtree(payload.output_dir, ignore_errors=True)
             finally:
                 self._queue.task_done()
 
