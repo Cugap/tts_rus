@@ -13,12 +13,15 @@ from app.tts_engine import XTTS_DEFAULT_SPEAKER, XTTS_MODEL_DIR, TTSEngine
 
 class FakeTTSEngine:
     def __init__(
-        self, engine: str = "auto", voice: str = "default", speed: float = 1.0, use_gpu: bool = True
+        self, engine: str = "auto", voice: str = "default", speed: float = 1.0,
+        use_gpu: bool = True, use_deepspeed: bool = False, low_vram: bool = False,
     ):
         self.requested_engine = engine
         self.voice = voice
         self.speed = speed
         self.use_gpu = use_gpu
+        self.use_deepspeed = use_deepspeed
+        self.low_vram = low_vram
         self.engine_mode = "fake_tts"
         self.device = "cpu"
 

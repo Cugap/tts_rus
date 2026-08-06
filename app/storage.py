@@ -140,6 +140,21 @@ def list_jobs() -> list[dict[str, Any]]:
     return result
 
 
+def get_interrupted_jobs() -> list[dict[str, Any]]:
+    """Return jobs that were interrupted (PENDING, RUNNING or PAUSED) and may be resumed."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM jobs WHERE status IN (?, ?, ?) ORDER BY rowid",
+            (JobStatus.PENDING.value, JobStatus.RUNNING.value, JobStatus.PAUSED.value),
+        ).fetchall()
+    result: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        item["meta"] = json.loads(item.pop("meta_json") or "{}")
+        result.append(item)
+    return result
+
+
 def clear_jobs() -> int:
     """Delete all jobs from DB. Returns number of deleted rows."""
     with get_conn() as conn:

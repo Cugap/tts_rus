@@ -9,8 +9,17 @@ from pydantic import BaseModel
 class JobStatus(str, Enum):
     PENDING = "pending"
     RUNNING = "running"
+    PAUSED = "paused"
     DONE = "done"
     FAILED = "failed"
+
+
+class ShutdownRequested(Exception):
+    """Raised inside _process_job when the runner should stop gracefully."""
+
+    def __init__(self, job_id: str) -> None:
+        self.job_id = job_id
+        super().__init__(f"Shutdown requested during job {job_id}")
 
 
 class JobPayload(BaseModel):

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import queue as _queue_module
 import re
 import shutil
 import subprocess
@@ -18,8 +19,8 @@ from tenacity import (
 )
 
 from app.config import settings
-from app.models import JobStatus, JobPayload
-from app.storage import insert_job, update_job
+from app.models import JobStatus, JobPayload, ShutdownRequested
+from app.storage import get_job, insert_job, update_job
 from app.text_processing import (
     load_chapters,
     split_text_safely,
@@ -33,6 +34,7 @@ from app.tts_engine import TTSEngine
 class JobRunner:
     def __init__(self) -> None:
         self._queue: Queue[JobPayload] = Queue()
+        self._shutdown_requested = False
         self._thread = threading.Thread(target=self._run_loop, daemon=True)
         self._thread.start()
 
@@ -72,6 +74,59 @@ class JobRunner:
         logger.info(f"Job {job_id} submitted and added to queue.")
         return job_id
 
+    def shutdown(self) -> None:
+        """Request graceful shutdown after the current chunk finishes."""
+        self._shutdown_requested = True
+        logger.info("JobRunner shutdown requested — will finish current chunk")
+
+    def resume_job(self, job_id: str) -> bool:
+        """Resume an interrupted job by re-queuing it.
+
+        Returns True if the job was queued for resume, False if resume is
+        impossible (missing source file, job not in a resumable state, etc.).
+        """
+        job = get_job(job_id)
+        if job is None:
+            logger.warning(f"resume_job: job {job_id} not found")
+            return False
+
+        if job["status"] not in (JobStatus.PENDING.value, JobStatus.RUNNING.value, JobStatus.PAUSED.value):
+            logger.warning(f"resume_job: job {job_id} has status {job['status']}, not resumable")
+            return False
+
+        source_path = Path(job["source_path"])
+        if not source_path.exists():
+            logger.warning(f"resume_job: source file missing for {job_id}: {source_path}")
+            update_job(job_id, status=JobStatus.FAILED, error="Source file deleted — cannot resume")
+            return False
+
+        meta = job.get("meta", {})
+        engine_name = meta.get("engine", "auto") or "auto"
+        voice = job.get("voice", "default")
+        speed = job.get("speed", 1.0)
+        use_gpu = bool(job.get("use_gpu", True))
+        concat = bool(job.get("concat", True))
+        use_deepspeed = bool(job.get("use_deepspeed", False))
+        low_vram = bool(job.get("low_vram", False))
+
+        payload = JobPayload(
+            job_id=job_id,
+            source_path=source_path,
+            output_dir=Path(job["output_dir"]),
+            engine=engine_name,
+            voice=voice,
+            speed=speed,
+            use_gpu=use_gpu,
+            concat=concat,
+            use_deepspeed=use_deepspeed,
+            low_vram=low_vram,
+        )
+        self._queue.put(payload)
+        logger.info(f"Job {job_id} re-queued for resume "
+                    f"(engine={engine_name}, voice={voice}, "
+                    f"{len(meta.get('files', []))} chunks already done)")
+        return True
+
     @staticmethod
     def _allocate_output_dir(base_name: str) -> Path:
         INITIAL_DIR_SUFFIX = 1
@@ -86,9 +141,17 @@ class JobRunner:
 
     def _run_loop(self) -> None:
         while True:
-            payload = self._queue.get()
+            try:
+                payload = self._queue.get(timeout=1.0)
+            except _queue_module.Empty:
+                if self._shutdown_requested:
+                    return  # Exit thread cleanly
+                continue
             try:
                 self._process_job(payload)
+            except ShutdownRequested as s:
+                logger.info(f"Job {s.job_id} paused due to shutdown")
+                update_job(s.job_id, status=JobStatus.PAUSED, error="Server shutdown — job can be resumed")
             except Exception as err:  # pragma: no cover
                 logger.exception(f"Job {payload.job_id} failed with error: {err}")
                 update_job(payload.job_id, status=JobStatus.FAILED, error=str(err))
@@ -164,7 +227,26 @@ class JobRunner:
         use_deepspeed = payload.use_deepspeed
         low_vram = payload.low_vram
 
-        logger.info(f"Starting job {job_id} for {source_path}")
+        # ── Load existing state for resume ────────────────────────────────
+        existing_job = get_job(job_id)
+        existing_meta: dict = (existing_job or {}).get("meta", {}) or {}
+        completed_files: set[str] = set()
+        for entry in existing_meta.get("files", []):
+            completed_files.add(entry["file"])
+
+        is_resume = len(completed_files) > 0
+        if is_resume:
+            logger.info(
+                f"Resuming job {job_id}: {len(completed_files)} chunks already done, "
+                f"skipping to next incomplete chunk"
+            )
+            # Clean up any stale .tmp files from a previous interrupted chunk
+            for tmp_file in output_dir.glob("*.mp3.tmp"):
+                tmp_file.unlink(missing_ok=True)
+                logger.debug(f"Cleaned up stale temp file: {tmp_file.name}")
+        else:
+            logger.info(f"Starting job {job_id} for {source_path}")
+
         update_job(job_id, status=JobStatus.RUNNING, progress=0.0, error="")
 
         chapters = load_chapters(source_path)
@@ -215,19 +297,24 @@ class JobRunner:
             sub_plan.append((chapter_num, part_num, 0, normalized))
 
         total = len(sub_plan)
-        done = 0
-        manifest = {
+
+        # Build manifest from existing state (resume) or fresh
+        manifest: dict = {
             "engine": getattr(engine, "engine_mode", "unknown"),
             "device": getattr(engine, "device", "cpu"),
             "speaker": voice,
-            "chapters": [],
-            "files": [],
+            "chapters": existing_meta.get("chapters", []),
+            "files": existing_meta.get("files", []),
         }
 
-        for chapter in chapters:
-            manifest["chapters"].append(
-                {"number": chapter.number, "title": chapter.title}
-            )
+        # Always rebuild chapter list from source (handles file changes)
+        if not manifest["chapters"]:
+            for chapter in chapters:
+                manifest["chapters"].append(
+                    {"number": chapter.number, "title": chapter.title}
+                )
+
+        done = len(completed_files)
 
         @retry(
             stop=stop_after_attempt(3),
@@ -255,9 +342,20 @@ class JobRunner:
             else:
                 filename = f"chapter_{chapter_num:03d}_part_{part_num:03d}.mp3"
             out_file = output_dir / filename
+            tmp_file = output_dir / f"{filename}.tmp"
+
+            # ── Skip already-completed chunks ──────────────────────────────
+            if filename in completed_files and out_file.exists():
+                logger.debug(f"Skipping {filename} (already done)")
+                continue
+
+            # Clean up any stale tmp file from a previous run
+            tmp_file.unlink(missing_ok=True)
 
             logger.debug(f"Synthesizing {filename}...")
-            synthesize_with_retry(text, out_file)
+            # Atomic write: synthesize to .tmp first, then rename
+            synthesize_with_retry(text, tmp_file)
+            tmp_file.rename(out_file)
 
             done += 1
             progress = done / total
@@ -270,6 +368,10 @@ class JobRunner:
                 manifest_entry["sub_part"] = sub_part_num
             manifest["files"].append(manifest_entry)
             update_job(job_id, progress=progress, meta=manifest)
+
+            # ── Cooperative shutdown check ──────────────────────────────
+            if self._shutdown_requested:
+                raise ShutdownRequested(job_id)
 
         # ── Склеивание всех частей в один файл ────────────────────────────
         concat_file: str | None = None

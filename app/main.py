@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import signal
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -9,7 +11,7 @@ from loguru import logger
 
 from app.config import settings
 from app.job_runner import JobRunner
-from app.storage import get_job, init_db, list_jobs
+from app.storage import get_interrupted_jobs, get_job, init_db, list_jobs
 from app.text_processing import SUPPORTED_BOOK_EXTENSIONS, Fb2ValidationResult, validate_fb2
 
 MAX_UPLOAD_SIZE_MB = 200
@@ -30,8 +32,39 @@ async def lifespan(application: FastAPI):
     init_db()
     settings.output_dir.mkdir(parents=True, exist_ok=True)
     (settings.output_dir / "uploads").mkdir(parents=True, exist_ok=True)
+
+    # ── Resume interrupted jobs ─────────────────────────────────────────
+    interrupted = get_interrupted_jobs()
+    if interrupted:
+        logger.info(f"Found {len(interrupted)} interrupted job(s) — attempting resume")
+        for job in interrupted:
+            logger.info(
+                f"Resuming job {job['id']} (status={job['status']}, "
+                f"chunks_done={len(job.get('meta', {}).get('files', []))})"
+            )
+            runner.resume_job(job["id"])
+    else:
+        logger.info("No interrupted jobs to resume.")
+
     logger.info("Application startup complete.")
+
+    # ── Register OS signal handlers for graceful shutdown ───────────────
+    def _on_shutdown_signal() -> None:
+        logger.info("Received termination signal — requesting graceful shutdown...")
+        runner.shutdown()
+
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, _on_shutdown_signal)
+        except NotImplementedError:
+            pass  # Windows ProactorEventLoop does not support add_signal_handler
+
     yield
+
+    # ── Shutdown: request runner to finish current chunk ────────────────
+    runner.shutdown()
+    logger.info("Application shutdown complete.")
 
 
 app = FastAPI(title="Russian Book to Audio", lifespan=lifespan)
