@@ -727,7 +727,20 @@ class TTSEngine:
                         communicate.save(str(out_path)),
                         timeout=timeout,
                     )
-                    return  # success
+                    # Validate audio duration to catch truncated responses
+                    # (Edge TTS may return partial audio without raising errors)
+                    try:
+                        self._validate_audio_duration(text, out_path)
+                    except RuntimeError as val_err:
+                        last_err = val_err
+                        logger.warning(
+                            f"Edge TTS truncated audio (attempt {attempt + 1}/{number_of_attempts}, "
+                            f"voice={voice}, {len(text)} chars): {val_err}"
+                        )
+                        consecutive_failures += 1
+                        # Fall through to retry logic below
+                    else:
+                        return  # success — audio is valid
                 except asyncio.TimeoutError:
                     last_err = TimeoutError(
                         f"Edge TTS request timed out after {timeout}s"
@@ -1028,6 +1041,50 @@ class TTSEngine:
                     "Скачать FFmpeg: https://ffmpeg.org/download.html"
                 )
             raise RuntimeError(f"XTTS subprocess failed: {_msg}")
+
+    @staticmethod
+    def _get_mp3_duration(path: Path) -> float | None:
+        """Return MP3 duration in seconds via ffprobe, or None on failure."""
+        try:
+            result = subprocess.run(
+                [
+                    "ffprobe", "-v", "quiet",
+                    "-show_entries", "format=duration",
+                    "-of", "default=noprint_wrappers=1:nokey=1",
+                    str(path),
+                ],
+                capture_output=True, text=True, timeout=10,
+            )
+            if result.returncode == 0 and result.stdout.strip():
+                return float(result.stdout.strip())
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
+    def _validate_audio_duration(text: str, out_path: Path) -> None:
+        """Raise RuntimeError if the output audio is too short for the input text.
+
+        Protects against Edge TTS silently returning truncated audio under load.
+        """
+        if not settings.audio_validate_duration:
+            return
+        if len(text) < settings.audio_validation_min_chars:
+            return
+
+        duration = TTSEngine._get_mp3_duration(out_path)
+        if duration is None:
+            return  # ffprobe unavailable — skip validation
+
+        expected = len(text) / settings.audio_expected_chars_per_sec
+        ratio = duration / expected if expected > 0 else 0
+
+        if ratio < settings.audio_min_duration_ratio:
+            raise RuntimeError(
+                f"Audio duration {duration:.1f}s is {ratio:.0%} of expected "
+                f"{expected:.1f}s for {len(text)} chars — "
+                f"output appears truncated (threshold: {settings.audio_min_duration_ratio:.0%})"
+            )
 
     @staticmethod
     def _parse_speaker_id(value: str) -> int:

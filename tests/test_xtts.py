@@ -232,7 +232,7 @@ class TestXTTS_E2E:
         )
 
         # 4. Mock the real model with a fast fake
-        monkeypatch.setattr("app.tts_engine._load_xtts_model", lambda device: _FakeXTTSModel())
+        monkeypatch.setattr("app.tts_engine._load_xtts_model", lambda device, **kw: _FakeXTTSModel())
         # Clear cache so our mock is used
         import app.tts_engine as _te
         _te._XTTS_MODEL_CACHE.clear()
@@ -328,7 +328,7 @@ class TestXTTSEngineRouting:
         _te._XTTS_MODEL_CACHE.clear()
         monkeypatch.setattr(
             "app.tts_engine._load_xtts_model",
-            lambda device: _XTTS_MARKER,
+            lambda device, **kw: _XTTS_MARKER,
         )
         engine = TTSEngine(engine="xtts", voice="default", use_gpu=False)
         assert engine._engine_mode == "xtts"

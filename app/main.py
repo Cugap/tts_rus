@@ -33,18 +33,18 @@ async def lifespan(application: FastAPI):
     settings.output_dir.mkdir(parents=True, exist_ok=True)
     (settings.output_dir / "uploads").mkdir(parents=True, exist_ok=True)
 
-    # ── Resume interrupted jobs ─────────────────────────────────────────
-    interrupted = get_interrupted_jobs()
-    if interrupted:
-        logger.info(f"Found {len(interrupted)} interrupted job(s) — attempting resume")
-        for job in interrupted:
-            logger.info(
-                f"Resuming job {job['id']} (status={job['status']}, "
-                f"chunks_done={len(job.get('meta', {}).get('files', []))})"
-            )
-            runner.resume_job(job["id"])
-    else:
-        logger.info("No interrupted jobs to resume.")
+    # ── Clean up zombie "running" jobs and clamp bad progress values ─────
+    from app.storage import get_conn
+    with get_conn() as conn:
+        cur = conn.execute(
+            "UPDATE jobs SET status = 'paused', error = 'Server restarted — job can be resumed' "
+            "WHERE status = 'running'"
+        )
+        if cur.rowcount > 0:
+            logger.info(f"Marked {cur.rowcount} zombie running job(s) as paused — use UI to resume")
+        cur = conn.execute("UPDATE jobs SET progress = 1.0 WHERE progress > 1.0")
+        if cur.rowcount > 0:
+            logger.info(f"Clamped progress for {cur.rowcount} job(s) that had >100%")
 
     logger.info("Application startup complete.")
 
@@ -212,3 +212,62 @@ def get_job_status(job_id: str) -> dict:
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found.")
     return job
+
+
+@app.post("/jobs/{job_id}/resume")
+def resume_job(job_id: str) -> dict:
+    job = get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    if job["status"] not in ("pending", "running", "paused"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Job has status '{job['status']}' and cannot be resumed.",
+        )
+    ok = runner.resume_job(job_id)
+    if not ok:
+        raise HTTPException(status_code=500, detail="Failed to resume job.")
+    return {"job_id": job_id, "status": "pending"}
+
+
+@app.post("/jobs/{job_id}/cancel")
+def cancel_job(job_id: str) -> dict:
+    """Cancel a running/pending job — finishes current chunk, then stops."""
+    job = get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    if job["status"] not in ("pending", "running", "paused"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Job has status '{job['status']}' and cannot be cancelled.",
+        )
+    runner.cancel_job(job_id)
+    return {"job_id": job_id, "status": "cancelling"}
+
+
+@app.delete("/jobs/{job_id}")
+def delete_job(job_id: str, delete_files: bool = False) -> dict:
+    """Delete a job and optionally its output directory.
+
+    Only jobs that are NOT currently running/pending can be deleted.
+    """
+    from app.storage import delete_job as db_delete_job
+
+    job = get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    if job["status"] in ("pending", "running"):
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot delete a running/pending job. Cancel it first.",
+        )
+
+    if delete_files:
+        output_dir = Path(job["output_dir"])
+        if output_dir.exists():
+            import shutil
+            shutil.rmtree(output_dir, ignore_errors=True)
+            logger.info(f"Deleted output directory: {output_dir}")
+
+    db_delete_job(job_id)
+    return {"job_id": job_id, "deleted": True}

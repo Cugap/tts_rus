@@ -76,6 +76,14 @@
     <ul id="error-list" class="error-list" hidden></ul>
   </div>
 
+  <h3 style="margin-top:24px">Активные задания</h3>
+  <div style="margin-bottom:8px">
+    <button id="clear-completed-btn" onclick="clearCompletedJobs()" style="font-size:11px;padding:4px 8px;background:#f5f5f5;border:1px solid #ccc;border-radius:4px;cursor:pointer">Очистить все завершённые/проваленные</button>
+  </div>
+  <div id="jobs-list" style="display:grid;gap:8px">
+    <span class="hint">Загрузка...</span>
+  </div>
+
   <script>
     const form = document.getElementById("job-form");
     const fileInput = document.getElementById("book-file");
@@ -295,7 +303,7 @@
           if (!res.ok) return;
           const data = await res.json();
           statusEl.textContent = data.status || "-";
-          progressEl.textContent = `${Math.round((data.progress || 0) * 100)}%`;
+          progressEl.textContent = `${Math.min(100, Math.round((data.progress || 0) * 100))}%`;
           engineEl.textContent = (data.meta && data.meta.engine) || "-";
           outputDirEl.textContent = data.output_dir || "-";
           concatFileEl.textContent = (data.meta && data.meta.concat_file) || "-";
@@ -357,11 +365,186 @@
         jobIdEl.textContent = jobId;
         statusEl.textContent = "pending";
         await pollStatus(jobId);
+        loadJobsList();
       } catch (err) {
         statusEl.textContent = "failed";
         showApiError(String(err));
       }
     });
+
+    // ── Active jobs list ────────────────────────────────────────────────────
+    const STATUS_LABELS = {
+      pending: "Ожидание",
+      running: "Выполняется",
+      paused: "Приостановлен",
+      done: "Завершён",
+      failed: "Ошибка",
+    };
+
+    async function resumeJob(jobId) {
+      try {
+        const res = await fetch(`/jobs/${jobId}/resume`, { method: "POST" });
+        if (res.ok) {
+          loadJobsList();
+        } else {
+          const err = await res.json();
+          alert(err.detail || "Failed to resume job");
+        }
+      } catch (err) {
+        alert(String(err));
+      }
+    }
+
+    async function cancelJob(jobId) {
+      if (!confirm("Отменить задание " + jobId.slice(0, 8) + "?")) return;
+      try {
+        const res = await fetch(`/jobs/${jobId}/cancel`, { method: "POST" });
+        if (res.ok) {
+          loadJobsList();
+        } else {
+          const err = await res.json();
+          alert(err.detail || "Failed to cancel job");
+        }
+      } catch (err) {
+        alert(String(err));
+      }
+    }
+
+    async function deleteJob(jobId, hasFiles) {
+      hasFiles = !!hasFiles;
+      const msg = hasFiles
+        ? "Удалить задание " + jobId.slice(0, 8) + " и ВСЕ его аудиофайлы?\nЭто действие необратимо."
+        : "Удалить задание " + jobId.slice(0, 8) + " из истории?\nФайлы останутся на диске.";
+      if (!confirm(msg)) return;
+
+      const deleteFiles = hasFiles && confirm("Удалить также папку с аудиофайлами?");
+      try {
+        const res = await fetch(`/jobs/${jobId}?delete_files=${!!deleteFiles}`, { method: "DELETE" });
+        if (res.ok) {
+          loadJobsList();
+        } else {
+          const err = await res.json();
+          alert(err.detail || "Failed to delete job");
+        }
+      } catch (err) {
+        alert(String(err));
+      }
+    }
+
+    async function loadJobsList() {
+      const container = document.getElementById("jobs-list");
+      try {
+        const res = await fetch("/jobs");
+        if (!res.ok) return;
+        const jobs = await res.json();
+
+        // Group: active first, then recent terminal
+        const active = jobs.filter(j => ["pending", "running", "paused"].includes(j.status));
+        const recent = jobs.filter(j => ["done", "failed"].includes(j.status)).slice(0, 3);
+
+        if (!active.length && !recent.length) {
+          container.innerHTML = '<span class="hint">Нет активных заданий.</span>';
+          return;
+        }
+
+        let html = "";
+        for (const job of [...active, ...recent]) {
+          const status = job.status;
+          const progress = Math.min(100, Math.round((job.progress || 0) * 100));
+          const engine = (job.meta && job.meta.engine) || "—";
+          const chunks = (job.meta && job.meta.files && job.meta.files.length) || 0;
+          const concat = (job.meta && job.meta.concat_file) || "";
+          const error = job.error || "";
+          const shortId = job.id.slice(0, 8);
+
+          // Extract book name from output_dir or source_path
+          const outName = (job.output_dir || "").replace(/\\/g, "/").split("/").pop() || "—";
+          const srcName = (job.source_path || "").replace(/\\/g, "/").split("/").pop() || "";
+
+          let barColor = "#999";
+          if (status === "running") barColor = "#4a9";
+          else if (status === "done") barColor = "#6a6";
+          else if (status === "failed") barColor = "#c55";
+          else if (status === "paused") barColor = "#ea0";
+
+          html += `<div style="border:1px solid #ddd;border-radius:6px;padding:10px;font-size:13px">`;
+          html += `<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">`;
+          html += `<span>`;
+          html += `<strong>${srcName}</strong> `;
+          html += `<span style="color:${barColor};font-weight:bold">${STATUS_LABELS[status] || status}</span>`;
+          if (progress > 0 && status !== "done") {
+            html += ` (${progress}%)`;
+          }
+          html += `</span>`;
+          html += `<span style="display:flex;gap:4px">`;
+
+          if (status === "paused") {
+            html += `<button onclick="resumeJob('${job.id}')" style="font-size:11px;padding:4px 8px;cursor:pointer">▶ Возобновить</button>`;
+          }
+          if (status === "pending" || status === "running") {
+            html += `<button onclick="cancelJob('${job.id}')" style="font-size:11px;padding:4px 8px;background:#c55;color:#fff;border:none;border-radius:4px;cursor:pointer">✕ Отменить</button>`;
+          }
+          if (status === "done" || status === "failed" || status === "paused") {
+            const hasFiles = !!(job.meta?.files?.length > 0);
+            html += `<button onclick="deleteJob('${job.id}', ${hasFiles})" style="font-size:11px;padding:4px 8px;background:#eee;border:1px solid #ccc;border-radius:4px;cursor:pointer" title="Удалить задание">🗑</button>`;
+          }
+          html += `</span></div>`;
+
+          // Details row
+          html += `<div style="color:#777;font-size:11px;margin-top:4px;display:flex;flex-wrap:wrap;gap:12px">`;
+          html += `<span>Движок: ${engine}</span>`;
+          html += `<span>Чанков: ${chunks}</span>`;
+          html += `<span class="mono">${shortId}...</span>`;
+          html += `<span>Dir: ${outName}</span>`;
+          if (concat) html += `<span>Итог: ${concat}</span>`;
+          if (error) html += `<span style="color:#c55">${error}</span>`;
+          html += `</div>`;
+
+          // Progress bar
+          if (progress > 0 && status !== "done") {
+            html += `<div style="margin-top:6px;height:4px;background:#eee;border-radius:2px">`;
+            html += `<div style="height:4px;width:${progress}%;background:${barColor};border-radius:2px"></div></div>`;
+          }
+
+          // Extra metadata for paused jobs
+          if ((status === "paused" || status === "running") && job.meta && job.meta.files) {
+            const filesDone = job.meta.files.length;
+            html += `<div style="color:#888;font-size:10px;margin-top:2px">`;
+            html += `Сделано чанков: ${filesDone}`;
+            html += `</div>`;
+          }
+
+          html += `</div>`;
+        }
+        container.innerHTML = html;
+      } catch (err) {
+        container.innerHTML = `<span class="hint">Ошибка загрузки: ${err}</span>`;
+      }
+    }
+
+    async function clearCompletedJobs() {
+      try {
+        const res = await fetch("/jobs");
+        if (!res.ok) return;
+        const jobs = await res.json();
+        const toDelete = jobs.filter(j => ["done", "failed"].includes(j.status));
+        if (!toDelete.length) {
+          alert("Нет завершённых или проваленных заданий.");
+          return;
+        }
+        if (!confirm(`Удалить ${toDelete.length} завершённых/проваленных заданий из истории?\nФайлы на диске останутся.`)) return;
+        for (const job of toDelete) {
+          await fetch(`/jobs/${job.id}?delete_files=false`, { method: "DELETE" });
+        }
+        loadJobsList();
+      } catch (err) {
+        alert(String(err));
+      }
+    }
+
+    // Load on start, refresh every 3 seconds
+    loadJobsList();
+    setInterval(loadJobsList, 3000);
   </script>
 </body>
 </html>

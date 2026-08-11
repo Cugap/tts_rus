@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import queue as _queue_module
 import re
@@ -35,6 +36,7 @@ class JobRunner:
     def __init__(self) -> None:
         self._queue: Queue[JobPayload] = Queue()
         self._shutdown_requested = False
+        self._cancelled_jobs: set[str] = set()
         self._thread = threading.Thread(target=self._run_loop, daemon=True)
         self._thread.start()
 
@@ -78,6 +80,12 @@ class JobRunner:
         """Request graceful shutdown after the current chunk finishes."""
         self._shutdown_requested = True
         logger.info("JobRunner shutdown requested — will finish current chunk")
+
+    def cancel_job(self, job_id: str) -> bool:
+        """Cancel a running/pending job. Returns True if the job was running."""
+        self._cancelled_jobs.add(job_id)
+        logger.info(f"Job {job_id} cancelled by user")
+        return True
 
     def resume_job(self, job_id: str) -> bool:
         """Resume an interrupted job by re-queuing it.
@@ -150,8 +158,13 @@ class JobRunner:
             try:
                 self._process_job(payload)
             except ShutdownRequested as s:
-                logger.info(f"Job {s.job_id} paused due to shutdown")
-                update_job(s.job_id, status=JobStatus.PAUSED, error="Server shutdown — job can be resumed")
+                if s.job_id in self._cancelled_jobs:
+                    self._cancelled_jobs.discard(s.job_id)
+                    logger.info(f"Job {s.job_id} cancelled by user")
+                    update_job(s.job_id, status=JobStatus.FAILED, error="Cancelled by user")
+                else:
+                    logger.info(f"Job {s.job_id} paused due to shutdown")
+                    update_job(s.job_id, status=JobStatus.PAUSED, error="Server shutdown — job can be resumed")
             except Exception as err:  # pragma: no cover
                 logger.exception(f"Job {payload.job_id} failed with error: {err}")
                 update_job(payload.job_id, status=JobStatus.FAILED, error=str(err))
@@ -298,14 +311,48 @@ class JobRunner:
 
         total = len(sub_plan)
 
+        # ── Build filename set for current plan (for resume integrity) ────
+        current_filenames: set[str] = set()
+        for chapter_num, part_num, sub_part_num, _ in sub_plan:
+            if sub_part_num:
+                current_filenames.add(
+                    f"chapter_{chapter_num:03d}_part_{part_num:03d}_{sub_part_num:03d}.mp3"
+                )
+            else:
+                current_filenames.add(
+                    f"chapter_{chapter_num:03d}_part_{part_num:03d}.mp3"
+                )
+
+        # Only count previously-completed files that match the current plan
+        valid_completed = completed_files & current_filenames
+        stale_completed = completed_files - current_filenames
+        if stale_completed:
+            logger.warning(
+                f"Manifest has {len(stale_completed)} stale entries not in current plan "
+                f"— chunk size or splitting may have changed"
+            )
+
+        done = len(valid_completed)
+
         # Build manifest from existing state (resume) or fresh
+        # Strip stale entries — only keep valid ones
+        existing_files = existing_meta.get("files", [])
         manifest: dict = {
             "engine": getattr(engine, "engine_mode", "unknown"),
             "device": getattr(engine, "device", "cpu"),
             "speaker": voice,
+            "chunk_size": chunk_size,
             "chapters": existing_meta.get("chapters", []),
-            "files": existing_meta.get("files", []),
+            "files": [f for f in existing_files if f.get("file", "") in valid_completed],
         }
+
+        # Verify stored chunk_size matches (warn if resume with different size)
+        stored_chunk_size = existing_meta.get("chunk_size")
+        if stored_chunk_size is not None and stored_chunk_size != chunk_size:
+            logger.warning(
+                f"Chunk size changed ({stored_chunk_size} → {chunk_size}) — "
+                f"existing chunks may not align with new splitting"
+            )
 
         # Always rebuild chapter list from source (handles file changes)
         if not manifest["chapters"]:
@@ -345,9 +392,21 @@ class JobRunner:
             tmp_file = output_dir / f"{filename}.tmp"
 
             # ── Skip already-completed chunks ──────────────────────────────
-            if filename in completed_files and out_file.exists():
-                logger.debug(f"Skipping {filename} (already done)")
-                continue
+            if filename in valid_completed and out_file.exists():
+                # Verify text hash matches (detect splitting changes)
+                text_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+                stored_hash = next(
+                    (e.get("text_sha256", "") for e in manifest["files"]
+                     if e.get("file") == filename), ""
+                )
+                if stored_hash and text_hash != stored_hash:
+                    logger.warning(
+                        f"Text hash mismatch for {filename} — "
+                        f"regenerating (splitting may have changed)"
+                    )
+                else:
+                    logger.debug(f"Skipping {filename} (already done)")
+                    continue
 
             # Clean up any stale tmp file from a previous run
             tmp_file.unlink(missing_ok=True)
@@ -358,19 +417,23 @@ class JobRunner:
             tmp_file.rename(out_file)
 
             done += 1
-            progress = done / total
+            progress = min(done / total, 1.0)
+            text_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
             manifest_entry: dict = {
                 "chapter": chapter_num,
                 "part": part_num,
                 "file": filename,
+                "text_sha256": text_hash,
             }
             if sub_part_num:
                 manifest_entry["sub_part"] = sub_part_num
             manifest["files"].append(manifest_entry)
             update_job(job_id, progress=progress, meta=manifest)
 
-            # ── Cooperative shutdown check ──────────────────────────────
+            # ── Cooperative shutdown / cancel check ────────────────────────
             if self._shutdown_requested:
+                raise ShutdownRequested(job_id)
+            if job_id in self._cancelled_jobs:
                 raise ShutdownRequested(job_id)
 
         # ── Склеивание всех частей в один файл ────────────────────────────

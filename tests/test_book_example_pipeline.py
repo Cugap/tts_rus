@@ -10,7 +10,8 @@ from app.storage import get_job, init_db, insert_job
 
 class FakeTTSEngine:
     def __init__(
-        self, engine: str = "auto", voice: str = "default", speed: float = 1.0, use_gpu: bool = True
+        self, engine: str = "auto", voice: str = "default", speed: float = 1.0, use_gpu: bool = True,
+        use_deepspeed: bool = False, low_vram: bool = False,
     ):
         self.requested_engine = engine
         self.voice = voice

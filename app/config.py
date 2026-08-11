@@ -46,6 +46,12 @@ class Settings(BaseSettings):
     edge_request_timeout_s: int = 45      # Max time per synthesis request
     edge_max_retries: int = 10           # Max retry attempts per chunk
 
+    # Audio duration validation (защита от усечённого аудио Edge TTS)
+    audio_validate_duration: bool = True      # Проверять длительность после синтеза
+    audio_min_duration_ratio: float = 0.35    # Мин. отношение fakt/ожидаемая длительность
+    audio_expected_chars_per_sec: float = 15.0  # Средний темп речи (русский)
+    audio_validation_min_chars: int = 150     # Не проверять чанки короче этого
+
     # Concat Settings (склеивание всех частей в один файл)
     concat_enabled: bool = True
     concat_filename: str = "{book_name}_full.mp3"

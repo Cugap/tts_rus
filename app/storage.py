@@ -155,6 +155,14 @@ def get_interrupted_jobs() -> list[dict[str, Any]]:
     return result
 
 
+def delete_job(job_id: str) -> bool:
+    """Delete a single job from DB. Returns True if it existed."""
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+        conn.commit()
+        return cur.rowcount > 0
+
+
 def clear_jobs() -> int:
     """Delete all jobs from DB. Returns number of deleted rows."""
     with get_conn() as conn:
