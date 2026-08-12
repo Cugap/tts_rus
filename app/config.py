@@ -46,6 +46,12 @@ class Settings(BaseSettings):
     edge_request_timeout_s: int = 45      # Max time per synthesis request
     edge_max_retries: int = 10           # Max retry attempts per chunk
 
+    # Edge TTS Circuit Breaker — fast-fail when the service is degraded
+    edge_cb_failure_threshold: int = 5    # Open circuit after N failures in window
+    edge_cb_recovery_timeout_s: float = 120.0  # Wait before testing recovery (HALF_OPEN)
+    edge_cb_window_s: float = 120.0       # Sliding window for failure counting
+    edge_cb_half_open_successes: int = 2  # Successes needed in HALF_OPEN to close circuit
+
     # Audio duration validation (защита от усечённого аудио Edge TTS)
     audio_validate_duration: bool = True      # Проверять длительность после синтеза
     audio_min_duration_ratio: float = 0.35    # Мин. отношение fakt/ожидаемая длительность

@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import base64
+import enum
 import os
 import subprocess
 import sys
+import threading
+import time as _time_module
 import wave
 from pathlib import Path
 
@@ -62,6 +65,131 @@ def _xtts_python() -> str:
 
 _XTTS_MODEL_CACHE: dict[str, object] = {}
 _XTTS_MARKER = object()  # Sentinel: use subprocess instead of in-process
+
+# ── Circuit Breaker ────────────────────────────────────────────────────────
+# Fast-fail when Edge TTS is degraded: stops burning retries on a dead backend
+# and lets it recover before we resume synthesis.
+
+class CircuitState(enum.Enum):
+    CLOSED = "closed"        # Normal — requests flow through
+    OPEN = "open"            # Failing — reject immediately
+    HALF_OPEN = "half_open"  # Testing — allow limited requests
+
+
+class CircuitBreaker:
+    """Tracks failures in a sliding window and opens the circuit when the
+    failure rate exceeds the threshold.
+
+    After *recovery_timeout* seconds in OPEN, automatically transitions to
+    HALF_OPEN where a limited number of test requests are allowed.  If they
+    succeed the circuit closes; a single failure re-opens it.
+    """
+
+    def __init__(
+        self,
+        failure_threshold: int = 5,
+        recovery_timeout: float = 120.0,
+        window: float = 120.0,
+        half_open_successes: int = 2,
+    ):
+        self._failure_threshold = failure_threshold
+        self._recovery_timeout = recovery_timeout
+        self._window = window
+        self._half_open_needed = half_open_successes
+
+        self._state = CircuitState.CLOSED
+        self._failure_times: list[float] = []
+        self._half_open_ok = 0
+        self._opened_at = 0.0
+        self._lock = threading.Lock()
+
+    # -- public read-only ---------------------------------------------------
+
+    @property
+    def state(self) -> CircuitState:
+        with self._lock:
+            self._maybe_transition()
+            return self._state
+
+    @property
+    def is_open(self) -> bool:
+        return self.state == CircuitState.OPEN
+
+    @property
+    def failure_count(self) -> int:
+        with self._lock:
+            self._clean()
+            return len(self._failure_times)
+
+    # -- actions ------------------------------------------------------------
+
+    def allow_request(self) -> bool:
+        """Return *False* when the circuit is OPEN — caller should abort."""
+        with self._lock:
+            self._maybe_transition()
+            return self._state != CircuitState.OPEN
+
+    def record_success(self) -> None:
+        with self._lock:
+            self._clean()
+            if self._state == CircuitState.HALF_OPEN:
+                self._half_open_ok += 1
+                if self._half_open_ok >= self._half_open_needed:
+                    self._state = CircuitState.CLOSED
+                    self._failure_times.clear()
+                    self._half_open_ok = 0
+                    logger.info("Edge TTS circuit breaker: HALF_OPEN → CLOSED (recovered)")
+            elif self._state == CircuitState.CLOSED:
+                # Gradual decay: one success removes one old failure
+                if self._failure_times:
+                    self._failure_times.pop(0)
+
+    def record_failure(self) -> None:
+        with self._lock:
+            now = _time_module.monotonic()
+            self._failure_times.append(now)
+            self._clean()
+
+            if self._state == CircuitState.HALF_OPEN:
+                self._state = CircuitState.OPEN
+                self._opened_at = now
+                logger.warning("Edge TTS circuit breaker: HALF_OPEN → OPEN (test request failed)")
+            elif self._state == CircuitState.CLOSED and len(self._failure_times) >= self._failure_threshold:
+                self._state = CircuitState.OPEN
+                self._opened_at = now
+                logger.warning(
+                    f"Edge TTS circuit breaker: CLOSED → OPEN "
+                    f"({len(self._failure_times)} failures in {self._window:.0f}s window)"
+                )
+
+    def backoff_seconds(self, base: float = 2.0) -> float:
+        """Return a recommended delay before the next retry.
+
+        Grows exponentially with the number of recent failures, capped at 60 s.
+        Callers should add jitter.
+        """
+        with self._lock:
+            self._clean()
+            n = len(self._failure_times)
+            if n == 0:
+                return base
+            return min(base * (2.0 ** n), 60.0)
+
+    # -- internal -----------------------------------------------------------
+
+    def _clean(self) -> None:
+        now = _time_module.monotonic()
+        self._failure_times = [
+            t for t in self._failure_times
+            if now - t < self._window
+        ]
+
+    def _maybe_transition(self) -> None:
+        if self._state == CircuitState.OPEN:
+            if _time_module.monotonic() - self._opened_at >= self._recovery_timeout:
+                self._state = CircuitState.HALF_OPEN
+                self._half_open_ok = 0
+                logger.info("Edge TTS circuit breaker: OPEN → HALF_OPEN (testing recovery)")
 
 
 def _apply_tts_shims() -> None:
@@ -570,6 +698,20 @@ class TTSEngine:
     # Voices that returned NoAudioReceived too many times — skip for
     # the rest of the session (cleared on process restart).
     _EDGE_BLACKLISTED_VOICES: set[str] = set()
+    # Circuit breaker — session-wide, fast-fails when the service degrades.
+    _edge_circuit_breaker: CircuitBreaker | None = None
+
+    @classmethod
+    def _get_edge_circuit_breaker(cls) -> CircuitBreaker:
+        """Lazily create the session-wide circuit breaker."""
+        if cls._edge_circuit_breaker is None:
+            cls._edge_circuit_breaker = CircuitBreaker(
+                failure_threshold=settings.edge_cb_failure_threshold,
+                recovery_timeout=settings.edge_cb_recovery_timeout_s,
+                window=settings.edge_cb_window_s,
+                half_open_successes=settings.edge_cb_half_open_successes,
+            )
+        return cls._edge_circuit_breaker
 
     @classmethod
     def _edge_warmup(cls) -> None:
@@ -712,12 +854,25 @@ class TTSEngine:
             timeout = settings.edge_request_timeout_s
             number_of_attempts = settings.edge_max_retries
 
+            # ── Circuit breaker ──────────────────────────────────────────
+            cb = self._get_edge_circuit_breaker()
+            if not cb.allow_request():
+                raise RuntimeError(
+                    "Edge TTS circuit breaker is OPEN — service appears degraded"
+                )
+
             consecutive_failures = 0
             voice_idx = 0
             # Per-voice NoAudioReceived streak for blacklisting.
             voice_nar_streak: dict[str, int] = {}
 
             for attempt in range(number_of_attempts):
+                # Re-check: circuit may have opened during a long cool-down.
+                if not cb.allow_request():
+                    raise RuntimeError(
+                        "Edge TTS circuit breaker opened during retries"
+                    )
+
                 voice = fallback_voices[voice_idx % len(fallback_voices)]
                 payload = _build_payload(text)
 
@@ -738,8 +893,10 @@ class TTSEngine:
                             f"voice={voice}, {len(text)} chars): {val_err}"
                         )
                         consecutive_failures += 1
+                        cb.record_failure()
                         # Fall through to retry logic below
                     else:
+                        cb.record_success()
                         return  # success — audio is valid
                 except asyncio.TimeoutError:
                     last_err = TimeoutError(
@@ -750,6 +907,7 @@ class TTSEngine:
                         f"voice={voice}, {len(text)} chars)"
                     )
                     consecutive_failures += 1
+                    cb.record_failure()
                 except NoAudioReceived:
                     last_err = NoAudioReceived(
                         "No audio was received. "
@@ -760,6 +918,7 @@ class TTSEngine:
                         f"voice={voice}, {len(text)} chars)"
                     )
                     consecutive_failures += 1
+                    cb.record_failure()
                     # Track per-voice NoAudioReceived streak.
                     # Blacklist after 2 consecutive failures — the voice
                     # shard is likely degraded and won't recover this session.
@@ -785,6 +944,7 @@ class TTSEngine:
                         f"voice={voice}): {exc}"
                     )
                     consecutive_failures += 1
+                    cb.record_failure()
                 except OSError as exc:
                     # Connection reset, EOF, etc. — retryable.
                     last_err = exc
@@ -793,6 +953,7 @@ class TTSEngine:
                         f"voice={voice}): {exc}"
                     )
                     consecutive_failures += 1
+                    cb.record_failure()
                 except RuntimeError as exc:
                     # "stream can only be called once" or similar — retryable
                     # with a fresh Communicate object next iteration.
@@ -801,6 +962,7 @@ class TTSEngine:
                         f"Edge TTS runtime error (attempt {attempt + 1}/{number_of_attempts}): {exc}"
                     )
                     consecutive_failures += 1
+                    cb.record_failure()
 
                 # ── Voice rotation ─────────────────────────────────────────
                 # Switch voice every 3 consecutive failures to escape
@@ -812,11 +974,10 @@ class TTSEngine:
                             f"Edge TTS: переключаем голос {voice} → {fallback_voices[voice_idx]}"
                         )
 
-                # ── Backoff with jitter ────────────────────────────────────
+                # ── Backoff (adaptive via circuit breaker + cool-down) ────
                 next_attempt_number = attempt + 1
                 if next_attempt_number < number_of_attempts:
-                    base_delay = 10 * next_attempt_number  # 10, 20, …
-                    # Cool-down after many failures: let the server recover.
+                    # Cool-down after many consecutive failures: long pause.
                     if consecutive_failures >= 5:
                         cool_down = random.uniform(45.0, 60.0)
                         logger.warning(
@@ -826,10 +987,11 @@ class TTSEngine:
                         await asyncio.sleep(cool_down)
                         consecutive_failures = 0
                     else:
-                        # ±25 % jitter so clients don't synchronise.
+                        # Adaptive delay from circuit breaker (grows with
+                        # recent failure count), with ±50 % jitter.
+                        delay = cb.backoff_seconds(base=2.0)
                         jitter = random.uniform(0.5, 1.5)
-                        delay = base_delay * jitter
-                        await asyncio.sleep(delay)
+                        await asyncio.sleep(delay * jitter)
 
             raise last_err  # type: ignore[misc]
 
