@@ -29,7 +29,7 @@ from app.text_processing import (
     normalize_text_for_xtts,
     normalize_text_no_accents,
 )
-from app.tts_engine import TTSEngine
+from app.tts_engine import EdgeCircuitUnavailable, TTSEngine
 
 
 class JobRunner:
@@ -98,7 +98,12 @@ class JobRunner:
             logger.warning(f"resume_job: job {job_id} not found")
             return False
 
-        if job["status"] not in (JobStatus.PENDING.value, JobStatus.RUNNING.value, JobStatus.PAUSED.value):
+        if job["status"] not in (
+            JobStatus.PENDING.value,
+            JobStatus.RUNNING.value,
+            JobStatus.PAUSED.value,
+            JobStatus.FAILED.value,
+        ):
             logger.warning(f"resume_job: job {job_id} has status {job['status']}, not resumable")
             return False
 
@@ -165,6 +170,12 @@ class JobRunner:
                 else:
                     logger.info(f"Job {s.job_id} paused due to shutdown")
                     update_job(s.job_id, status=JobStatus.PAUSED, error="Server shutdown — job can be resumed")
+            except EdgeCircuitUnavailable as err:
+                # Служба Edge TTS деградировала (троттлинг/блокировка IP).
+                # Это не провал: пауза + кнопка «Возобновить» в UI — генерация
+                # продолжится по манифесту с текущего места.
+                logger.warning(f"Job {payload.job_id} paused: {err}")
+                update_job(payload.job_id, status=JobStatus.PAUSED, error=str(err))
             except Exception as err:  # pragma: no cover
                 logger.exception(f"Job {payload.job_id} failed with error: {err}")
                 update_job(payload.job_id, status=JobStatus.FAILED, error=str(err))
@@ -334,6 +345,12 @@ class JobRunner:
 
         done = len(valid_completed)
 
+        # Восстанавливаем прогресс при возобновлении: после
+        # update_job(status=RUNNING, progress=0.0) выше UI показывал бы 0%,
+        # пока не синтезируется первый новый чанк.
+        if done:
+            update_job(job_id, progress=min(done / total, 1.0))
+
         # Build manifest from existing state (resume) or fresh
         # Strip stale entries — only keep valid ones
         existing_files = existing_meta.get("files", [])
@@ -360,8 +377,6 @@ class JobRunner:
                 manifest["chapters"].append(
                     {"number": chapter.number, "title": chapter.title}
                 )
-
-        done = len(completed_files)
 
         # Edge has its own 10-attempt retry loop (with backoff, voice rotation
         # and cool-downs) inside TTSEngine — re-running that whole loop here

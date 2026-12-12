@@ -481,6 +481,9 @@
           if (status === "paused") {
             html += `<button onclick="resumeJob('${job.id}')" style="font-size:11px;padding:4px 8px;cursor:pointer">▶ Возобновить</button>`;
           }
+          if (status === "failed") {
+            html += `<button onclick="resumeJob('${job.id}')" style="font-size:11px;padding:4px 8px;background:#c55;color:#fff;border:none;border-radius:4px;cursor:pointer" title="Перезапустить генерацию — продолжится с уже готовых чанков">↻ Перезапустить</button>`;
+          }
           if (status === "pending" || status === "running") {
             html += `<button onclick="cancelJob('${job.id}')" style="font-size:11px;padding:4px 8px;background:#c55;color:#fff;border:none;border-radius:4px;cursor:pointer">✕ Отменить</button>`;
           }

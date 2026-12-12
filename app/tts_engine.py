@@ -221,6 +221,15 @@ class CircuitBreaker:
                 logger.info("Edge TTS circuit breaker: OPEN → HALF_OPEN (testing recovery)")
 
 
+class EdgeCircuitUnavailable(Exception):
+    """Edge TTS circuit breaker is OPEN and the service did not recover.
+
+    Unlike a generic RuntimeError this is not a permanent failure — the job
+    runner turns it into a PAUSED job, so the user can resume synthesis from
+    the manifest once the throttling/blocking subsides.
+    """
+
+
 def _apply_tts_shims() -> None:
     """Apply compatibility shims for coqui-tts on newer torch/transformers."""
     try:
@@ -916,10 +925,38 @@ class TTSEngine:
 
             # ── Circuit breaker ──────────────────────────────────────────
             cb = self._get_edge_circuit_breaker()
-            if not cb.allow_request():
-                raise RuntimeError(
-                    f"{cb.blocked_reason()} — service appears degraded"
+
+            async def _await_circuit_recovery() -> bool:
+                """Ждём перехода цепи OPEN → HALF_OPEN.
+
+                Возвращает True, если пришлось ждать. Если цепь не
+                восстановилась за ``edge_cb_wait_limit_s`` — бросает
+                ``EdgeCircuitUnavailable`` (джоб уходит в паузу, а не в
+                провал: троттлинг Microsoft лечится временем, не ретраями).
+                """
+                if not cb.is_open:
+                    return False
+                logger.warning(
+                    "Edge TTS circuit breaker is OPEN — жду восстановления "
+                    f"(до {settings.edge_cb_wait_limit_s:.0f} с)"
                 )
+                deadline = _time_module.monotonic() + settings.edge_cb_wait_limit_s
+                while cb.is_open:
+                    remaining = deadline - _time_module.monotonic()
+                    if remaining <= 0:
+                        raise EdgeCircuitUnavailable(
+                            "Edge TTS временно недоступен: сервис Microsoft "
+                            f"не восстановился за {settings.edge_cb_wait_limit_s:.0f} с"
+                        )
+                    await asyncio.sleep(min(5.0, remaining))
+                return True
+
+            # Цепь могла быть открыта ещё до этого чанка (джоб возобновили,
+            # а сервис всё ещё троттлит). Даём один цикл восстановления.
+            # Сама проверка allow_request() происходит на первой итерации
+            # цикла — здесь ждём только снятия OPEN, чтобы не занимать
+            # single-flight слот HALF_OPEN дважды.
+            awaited_recovery = await _await_circuit_recovery()
 
             consecutive_failures = 0
 
@@ -936,8 +973,20 @@ class TTSEngine:
 
             for attempt in range(number_of_attempts):
                 # Re-check: circuit may have opened during a long cool-down.
+                # Даём один полный цикл восстановления на чанк; если цепь
+                # открылась снова — пауза вместо добивания оставшихся
+                # попыток (ретраи на заблокированном IP только усугубляют).
+                if cb.is_open:
+                    if awaited_recovery:
+                        raise EdgeCircuitUnavailable(
+                            "Edge TTS временно недоступен: сервис Microsoft "
+                            "деградировал и не восстановился. Подождите "
+                            "некоторое время и нажмите «Возобновить» — "
+                            "генерация продолжится с текущего места."
+                        )
+                    awaited_recovery = await _await_circuit_recovery()
                 if not cb.allow_request():
-                    raise RuntimeError(
+                    raise EdgeCircuitUnavailable(
                         f"{cb.blocked_reason()} — blocking further retries"
                     )
 
