@@ -13,6 +13,7 @@ from app.config import settings
 from app.job_runner import JobRunner
 from app.storage import get_interrupted_jobs, get_job, init_db, list_jobs
 from app.text_processing import SUPPORTED_BOOK_EXTENSIONS, Fb2ValidationResult, validate_fb2
+from app.tts_engine import EDGE_DEFAULT_VOICES, EDGE_VOICE_NAMES, TTSEngine, edge_ru_voices
 
 MAX_UPLOAD_SIZE_MB = 200
 MAX_UPLOAD_SIZE_BYTES = MAX_UPLOAD_SIZE_MB * 1024 * 1024
@@ -78,6 +79,30 @@ def index() -> FileResponse:
     return FileResponse(path=INDEX_HTML_PATH, media_type="text/html")
 
 
+def _edge_speakers() -> list[dict]:
+    """Live Edge TTS voice list from the service.
+
+    Microsoft retires voices (ru-RU-DariyaNeural disappeared in 2026-12) —
+    a hardcoded list would offer voices that fail every synthesis request
+    with close 1007. Falls back to the canonical static list when the
+    service is unreachable.
+    """
+    try:
+        ru_voices = edge_ru_voices(TTSEngine.edge_available_voices())
+        if ru_voices:
+            return [
+                {"id": v, "name": EDGE_VOICE_NAMES.get(v, v)}
+                for v in ru_voices
+            ]
+    except Exception:
+        pass
+    # Fallback: known-good ru-RU voices (static, service-independent)
+    return [
+        {"id": v, "name": EDGE_VOICE_NAMES[v]}
+        for v in EDGE_DEFAULT_VOICES
+    ]
+
+
 @app.get("/engines")
 def get_engines() -> dict:
     # Сканируем папку speakers — все WAV-файлы становятся доступными голосами
@@ -117,11 +142,7 @@ def get_engines() -> dict:
         },
         "edge": {
             "name": "Edge TTS (Microsoft Neural)",
-            "speakers": [
-                {"id": "ru-RU-DariyaNeural", "name": "Дария (Женский, нейтральный)"},
-                {"id": "ru-RU-SvetlanaNeural", "name": "Светлана (Женский, нейтральный)"},
-                {"id": "ru-RU-DmitryNeural", "name": "Дмитрий (Мужской, нейтральный)"},
-            ],
+            "speakers": _edge_speakers(),
         },
         "sapi": {
             "name": "Windows SAPI",

@@ -18,7 +18,8 @@
 - **Поддержка TTS-движков**:
   - **Edge TTS**: Облачный синтез речи Microsoft Neural — наилучшее качество произношения,
     не требует GPU и локальных моделей (только `pip install edge-tts`).
-    Поддерживает мужские и женские голоса: Дмитрий, Дария, Светлана.
+    Поддерживает мужские и женские голоса: Дмитрий и Светлана
+    (актуальный список — в UI и через `edge_tts.list_voices()`).
   - **XTTS v2**: Клонирование голоса по референсному аудио (`xtts_models/v2.0.2/`, требуется `pip install -r requirements-gpu-py311.txt`).
   - **HuggingFace VITS**: Локальная модель (`utrobinmv/tts_ru_free_hf_vits_high_multispeaker`).
   - **Windows SAPI**: Fallback через встроенный системный синтезатор.
@@ -91,8 +92,11 @@ pip install edge-tts
 | Голос | Описание |
 |---|---|
 | `ru-RU-DmitryNeural` | Дмитрий — мужской, нейтральный (по умолчанию) |
-| `ru-RU-DariyaNeural` | Дария — женский, нейтральный |
 | `ru-RU-SvetlanaNeural` | Светлана — женский, нейтральный |
+
+> Microsoft периодически удаляет голоса (ru-RU-DariyaNeural исчез в 2026-12) —
+> актуальный список всегда виден в UI (запрашивается у сервиса) и через
+> `edge_tts.list_voices()`.
 
 **Примечания по стабильности:**
 - Edge TTS использует retry-логику с exponential backoff (до 10 попыток).

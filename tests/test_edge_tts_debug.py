@@ -15,11 +15,10 @@ OUT_DIR = Path(__file__).resolve().parent.parent / "output" / "_edge_debug"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 VOICES = [
-    "ru-RU-DariyaNeural",
-    "ru-RU-SvetlanaNeural",
     "ru-RU-DmitryNeural",
+    "ru-RU-SvetlanaNeural",
     # Fallback: try short names
-    "ru-RU-Dariya",
+    "ru-RU-Dmitry",
     "ru-RU-Svetlana",
 ]
 
@@ -128,7 +127,7 @@ def test_text_variants():
     print("=" * 60)
 
     # Find first voice that worked in test 2
-    voice = VOICES[0]  # default to Dariya
+    voice = VOICES[0]  # default to Dmitry
     results = {}
 
     for label, text in TEST_TEXTS:
@@ -221,7 +220,7 @@ def test_edge_tts_direct():
     out = OUT_DIR / "test6_cli.mp3"
     cmd = [
         sys.executable, "-m", "edge_tts",
-        "--voice", "ru-RU-DariyaNeural",
+        "--voice", "ru-RU-DmitryNeural",
         "--text", "Привет. Это тест через командную строку.",
         "--write-media", str(out),
     ]
@@ -254,7 +253,7 @@ def test_voice_format_variants():
 
     text = "Тест."
     variants = [
-        ("ShortName", "ru-RU-DariyaNeural"),
+        ("ShortName", "ru-RU-DmitryNeural"),
         ("Male voice", "ru-RU-DmitryNeural"),
         ("Female voice 2", "ru-RU-SvetlanaNeural"),
         ("English voice (control)", "en-US-JennyNeural"),
@@ -289,7 +288,7 @@ def test_streaming():
     import edge_tts
 
     text = "Привет. Тест потокового API."
-    voice = "ru-RU-DariyaNeural"
+    voice = "ru-RU-DmitryNeural"
     out = OUT_DIR / "test8_stream.mp3"
 
     async def _stream():

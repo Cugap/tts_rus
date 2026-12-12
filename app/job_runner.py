@@ -363,8 +363,15 @@ class JobRunner:
 
         done = len(completed_files)
 
+        # Edge has its own 10-attempt retry loop (with backoff, voice rotation
+        # and cool-downs) inside TTSEngine — re-running that whole loop here
+        # only multiplies the request storm against Microsoft (up to ~90
+        # connections per chunk) and worsens IP throttling. One outer attempt
+        # for edge; other engines keep the original 3.
+        outer_attempts = 1 if is_edge else 3
+
         @retry(
-            stop=stop_after_attempt(3),
+            stop=stop_after_attempt(outer_attempts),
             wait=wait_exponential(multiplier=1, min=2, max=10),
             retry=retry_if_exception_type(Exception),
             reraise=True,

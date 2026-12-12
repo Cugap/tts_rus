@@ -40,10 +40,10 @@ class Settings(BaseSettings):
 
     # Edge TTS Settings (Microsoft Neural voices via edge-tts)
     edge_voice: str = "ru-RU-DmitryNeural"  # Dmitry works reliably
-    edge_output_format: str = "audio-24khz-96kbitrate-mono-mp3"
+    edge_voice_list_timeout_s: float = 10.0  # Timeout for the voice-list fetch (list_voices)
     edge_request_delay_ms: int = 10000  # 10s between requests to avoid rate limiting
     edge_max_chars_per_chunk: int = 2500   # Smaller chunks are more reliable
-    edge_request_timeout_s: int = 45      # Max time per synthesis request
+    edge_request_timeout_s: int = 45      # Base timeout per request; scaled up by chunk length (audio streams in real time)
     edge_max_retries: int = 10           # Max retry attempts per chunk
 
     # Edge TTS Circuit Breaker — fast-fail when the service is degraded
@@ -51,6 +51,10 @@ class Settings(BaseSettings):
     edge_cb_recovery_timeout_s: float = 120.0  # Wait before testing recovery (HALF_OPEN)
     edge_cb_window_s: float = 120.0       # Sliding window for failure counting
     edge_cb_half_open_successes: int = 2  # Successes needed in HALF_OPEN to close circuit
+    # Голос уходит в блэклист после 2 NoAudioReceived подряд; автоматически
+    # возвращается через это время (NoAudioReceived часто = троттлинг, а не
+    # деградация голоса навсегда).
+    edge_voice_blacklist_ttl_s: float = 900.0  # 15 min
 
     # Audio duration validation (защита от усечённого аудио Edge TTS)
     audio_validate_duration: bool = True      # Проверять длительность после синтеза
