@@ -891,8 +891,11 @@ class TTSEngine:
                 continue
             fallback_voices.append(v)
         if not fallback_voices:
-            # All voices blacklisted — reset and try again (maybe the
-            # service recovered while we were failing).
+            # All voices blacklisted — reset and probe once (maybe the
+            # service recovered while we were failing). The probe is
+            # bounded: if the service is still throttled, both voices get
+            # blacklisted again and the loop raises EdgeCircuitUnavailable
+            # (job pauses) instead of burning all 10 attempts.
             logger.warning(
                 "Edge TTS: все голоса в блэклисте — сбрасываю блэклист"
             )
@@ -995,7 +998,20 @@ class TTSEngine:
                 # every iteration — a retired/blocked voice must not eat
                 # half the attempts (observed: ru-RU-DariyaNeural removed by
                 # Microsoft — close 1007 on every request).
-                candidates = self._edge_unblacklisted(fallback_voices) or fallback_voices
+                candidates = self._edge_unblacklisted(fallback_voices)
+                if not candidates:
+                    # Every voice is blacklisted (2× NoAudioReceived each) —
+                    # the IP is being throttled, not one bad voice. Reusing
+                    # blacklisted voices only aggravates the block (observed
+                    # 2026-12-13: attempts 7–10 hammered voices blocked for
+                    # 900 s and the job went FAILED). Pause instead — the
+                    # voices return to rotation after edge_voice_blacklist_ttl_s.
+                    raise EdgeCircuitUnavailable(
+                        "Edge TTS: все голоса в блэклисте — Microsoft "
+                        "троттлит или блокирует IP. Подождите и нажмите "
+                        "«Возобновить» — генерация продолжится с текущего "
+                        "места."
+                    )
                 voice = candidates[attempt % len(candidates)]
                 payload = _build_payload(text)
 
@@ -1083,6 +1099,17 @@ class TTSEngine:
                 last_err = RuntimeError(
                     "Edge TTS: all attempts failed without a recorded error"
                 )
+            if isinstance(last_err, NoAudioReceived):
+                # Every attempt died with "no audio" (1006 close at
+                # turn.start or empty stream) — the Microsoft IP-throttling
+                # signature, not a permanent failure. Throttling heals with
+                # time; retries don't. Pause the job (resumable by
+                # manifest) instead of marking it FAILED.
+                raise EdgeCircuitUnavailable(
+                    f"Edge TTS: сервис Microsoft троттлит или блокирует IP "
+                    f"({type(last_err).__name__}). Подождите и нажмите "
+                    f"«Возобновить» — генерация продолжится с текущего места."
+                ) from last_err
             raise last_err
 
         logger.debug(f"Edge TTS синтез: {len(text)} символов")

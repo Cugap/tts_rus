@@ -47,9 +47,15 @@ class Settings(BaseSettings):
     edge_max_retries: int = 10           # Max retry attempts per chunk
 
     # Edge TTS Circuit Breaker — fast-fail when the service is degraded
-    edge_cb_failure_threshold: int = 5    # Open circuit after N failures in window
+    # Порог 4, а не 5: реальный шторм 2026-12-13 дал 4 ошибки за 62 с, а 5-я
+    # пришла через 92 с — при пороге 5 цепь так и не открылась, джоб сжёг все
+    # 10 попыток и ушёл в FAILED вместо PAUSED.
+    edge_cb_failure_threshold: int = 4    # Open circuit after N failures in window
     edge_cb_recovery_timeout_s: float = 120.0  # Wait before testing recovery (HALF_OPEN)
-    edge_cb_window_s: float = 120.0       # Sliding window for failure counting
+    # Окно 300 с, а не 120: внутренний таймаут edge-tts (ws_receive=60 с),
+    # бэкофф до 90 с и cool-down 45–60 с размазывают ошибки дальше 120-с окна
+    # — цепь не успевала накопить порог и не открывалась.
+    edge_cb_window_s: float = 300.0       # Sliding window for failure counting
     edge_cb_half_open_successes: int = 2  # Successes needed in HALF_OPEN to close circuit
     # Сколько ждать восстановления цепи внутри одного чанка (OPEN → HALF_OPEN).
     # Один цикл на чанк: если сервис не восстановился — джоб уходит в паузу
