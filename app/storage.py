@@ -58,6 +58,7 @@ def insert_job(
     speed: float,
     use_gpu: bool,
     concat: bool = True,
+    meta: dict[str, Any] | None = None,
 ) -> None:
     with get_conn() as conn:
         conn.execute(
@@ -77,7 +78,7 @@ def insert_job(
                 JobStatus.PENDING.value,
                 0.0,
                 None,
-                "{}",
+                json.dumps(meta or {}, ensure_ascii=False),
             ),
         )
         conn.commit()

@@ -429,3 +429,111 @@ def test_runner_pauses_on_voicy_outage_and_resumes_from_current_chunk(
     job_output_dir = Path(done["output_dir"])
     for entry in done["meta"]["files"]:
         assert _is_mp3((job_output_dir / entry["file"]).read_bytes())
+
+
+def test_runner_paused_before_first_chunk_resumes_requested_qwen3tts(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A qwen3tts job paused before chunk 1 must resume as qwen3tts, not auto.
+
+    voicy being down on the first chunk leaves no manifest yet; the requested
+    engine has to survive in the job metadata so resuming does not silently
+    fall back to ``auto`` (e.g. Silero) instead of the explicitly chosen
+    engine.
+    """
+    from fastapi.testclient import TestClient
+
+    from app import job_runner, main
+    from app.config import settings
+    from app.engines import EngineCapabilities, EngineRequest
+    from app.storage import init_db
+
+    db_path = tmp_path / "jobs.db"
+    output_dir = tmp_path / "output"
+    output_dir.mkdir()
+    (output_dir / "uploads").mkdir()
+    monkeypatch.setattr(settings, "db_path", db_path)
+    monkeypatch.setattr(settings, "output_dir", output_dir)
+    monkeypatch.setattr(settings, "concat_enabled", False)
+    monkeypatch.setattr(qwen_mod.settings, "voicy_url", "http://voicy.test:8080")
+    monkeypatch.setattr(qwen_mod.settings, "voicy_synthesis_timeout_s", 30.0)
+
+    state: dict[str, object] = {"online": False, "posts": 0}
+
+    def fake_urlopen(request: Request, timeout: float | None = None):
+        method = request.get_method()
+        if method == "GET":
+            return _FakeResponse(json.dumps(LIVE_VOICES_PAYLOAD).encode("utf-8"))
+        if not state["online"]:
+            raise URLError("connection refused")
+        state["posts"] = int(state["posts"]) + 1
+        return _FakeResponse(_wav_bytes())
+
+    monkeypatch.setattr(qwen_mod, "urlopen", fake_urlopen)
+
+    # Sentinel for a wrong auto fallback: if resume drops "qwen3tts", this
+    # engine runs instead and the assertions below fail.
+    class AutoSentinel:
+        id = "auto_sentinel"
+        device = "cpu"
+        capabilities = EngineCapabilities(
+            max_chars=2500,
+            streaming=False,
+            stress_marks="none",
+            cloning=False,
+            needs_gpu=False,
+            supports_gpu=False,
+            license="test",
+            owns_retry=False,
+        )
+
+        def __init__(self, request: EngineRequest) -> None:
+            pass
+
+        def voices(self):
+            return []
+
+        def synthesize(self, text: str, out_path: Path) -> None:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_bytes(b"\xff\xf3AUTO_SENTINEL")
+
+    monkeypatch.setattr(job_runner, "resolve_auto", lambda request: AutoSentinel(request))
+
+    init_db()
+    monkeypatch.setattr(main, "runner", job_runner.JobRunner())
+
+    with TestClient(main.app) as client:
+        response = client.post(
+            "/jobs",
+            files={
+                "file": (
+                    "book.txt",
+                    "Глава 1\nТекст для проверки возобновления qwen3tts.\n".encode("utf-8"),
+                    "text/plain",
+                )
+            },
+            data={"engine": "qwen3tts", "speaker": "turgenev", "use_gpu": "false"},
+        )
+        assert response.status_code == 200
+        job_id = response.json()["job_id"]
+
+        main.runner._queue.join()
+        paused = client.get(f"/jobs/{job_id}").json()
+        assert paused["status"] == "paused"
+        assert "voicy" in paused["error"]
+        assert paused["meta"]["engine"] == "qwen3tts"
+        assert "files" not in paused["meta"]
+
+        # voicy is back: resume must continue with the requested engine.
+        state["online"] = True
+        resume = client.post(f"/jobs/{job_id}/resume")
+        assert resume.status_code == 200
+        main.runner._queue.join()
+        done = client.get(f"/jobs/{job_id}").json()
+
+    assert done["status"] == "done"
+    assert done["meta"]["engine"] == "qwen3tts"
+    assert state["posts"] == 1
+    job_output_dir = Path(done["output_dir"])
+    for entry in done["meta"]["files"]:
+        assert _is_mp3((job_output_dir / entry["file"]).read_bytes())
