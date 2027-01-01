@@ -4,48 +4,53 @@ import json
 from pathlib import Path
 
 from app import job_runner, text_processing
+from app.config import settings
+from app.engines import EngineCapabilities, EngineRequest
 from app.models import JobPayload, JobStatus
 from app.storage import get_job, init_db, insert_job
 
 
-class FakeTTSEngine:
-    def __init__(
-        self, engine: str = "auto", voice: str = "default", speed: float = 1.0, use_gpu: bool = True,
-        use_deepspeed: bool = False, low_vram: bool = False,
-    ):
-        self.requested_engine = engine
-        self.voice = voice
-        self.speed = speed
-        self.use_gpu = use_gpu
-        self.engine_mode = "fake_tts"
-        self.device = "cpu"
+class FakeEngine:
+    id = "fake_tts"
+    device = "cpu"
+    capabilities = EngineCapabilities(
+        max_chars=300,
+        streaming=False,
+        stress_marks="none",
+        cloning=False,
+        needs_gpu=False,
+        supports_gpu=False,
+        license="test",
+        owns_retry=False,
+    )
 
-    def synthesize_to_file(self, text: str, out_path: Path) -> None:
+    def __init__(self, request: EngineRequest | None = None) -> None:
+        self.request = request
+
+    def voices(self):
+        return []
+
+    def synthesize(self, text: str, out_path: Path) -> None:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         # Minimal payload that allows us to assert output exists.
-        out_path.write_bytes(f"FAKE_WAV:{len(text)}".encode("utf-8"))
+        out_path.write_bytes(f"FAKE_MP3:{len(text)}".encode("utf-8"))
 
 
 def test_book_example_pipeline_creates_chapter_parts(tmp_path, monkeypatch) -> None:
     repo_root = Path(__file__).resolve().parent.parent
-    source_path = (
-        repo_root
-        / "book_example"
-        / "Kaym_Warhammer-40000-Eres-Horusa_47_Staraya-Zemlya_RuLit_Me.txt"
-    )
+    source_path = repo_root / "book_example" / "sample.fb2"
     assert source_path.exists(), "Expected example book file in book_example/"
 
     db_path = tmp_path / "jobs_test.db"
     output_dir = tmp_path / "output"
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    monkeypatch.setattr(job_runner, "TTSEngine", FakeTTSEngine)
+    monkeypatch.setattr(job_runner, "create", lambda name, request: FakeEngine(request))
+    monkeypatch.setattr(job_runner, "resolve_auto", lambda request: FakeEngine(request))
     monkeypatch.setattr(text_processing, "get_accentizer", lambda: False)
-
-    # Override settings before init_db
-    import app.config as app_config
-    app_config.settings.db_path = db_path
-    app_config.settings.output_dir = output_dir
+    monkeypatch.setattr(settings, "db_path", db_path)
+    monkeypatch.setattr(settings, "output_dir", output_dir)
+    monkeypatch.setattr(settings, "concat_enabled", False)
 
     init_db()
     runner = job_runner.JobRunner()
@@ -67,6 +72,7 @@ def test_book_example_pipeline_creates_chapter_parts(tmp_path, monkeypatch) -> N
         voice="default",
         speed=1.0,
         use_gpu=False,
+        concat=False,
     )
     runner._process_job(payload)
 
@@ -93,4 +99,5 @@ def test_book_example_pipeline_creates_chapter_parts(tmp_path, monkeypatch) -> N
             assert file_name == f"chapter_{chapter:03d}_part_{part:03d}.mp3"
         generated = output_dir / file_name
         assert generated.exists()
-        assert generated.read_bytes().startswith(b"FAKE_WAV:")
+        assert generated.read_bytes().startswith(b"FAKE_MP3:")
+    assert not list(output_dir.glob("*.tmp.mp3"))

@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import json
 import queue as _queue_module
-import re
 import shutil
 import subprocess
 import threading
@@ -14,22 +13,22 @@ from queue import Queue
 from loguru import logger
 from tenacity import (
     retry,
+    retry_if_exception,
     stop_after_attempt,
     wait_exponential,
-    retry_if_exception_type,
 )
 
 from app.config import settings
+from app.engines import EngineRequest, EngineUnavailable
+from app.engines.registry import create, resolve_auto
 from app.models import JobStatus, JobPayload, ShutdownRequested
 from app.storage import get_job, insert_job, update_job
-from app.text_processing import (
-    load_chapters,
-    split_text_safely,
-    normalize_text,
-    normalize_text_for_xtts,
-    normalize_text_no_accents,
-)
-from app.tts_engine import EdgeCircuitUnavailable, TTSEngine
+from app.text_processing import load_chapters, split_text_safely
+
+
+def _retryable_exception(exc: BaseException) -> bool:
+    """EngineUnavailable is transient — pause the job instead of retrying."""
+    return not isinstance(exc, EngineUnavailable)
 
 
 class JobRunner:
@@ -170,10 +169,10 @@ class JobRunner:
                 else:
                     logger.info(f"Job {s.job_id} paused due to shutdown")
                     update_job(s.job_id, status=JobStatus.PAUSED, error="Server shutdown — job can be resumed")
-            except EdgeCircuitUnavailable as err:
-                # Служба Edge TTS деградировала (троттлинг/блокировка IP).
-                # Это не провал: пауза + кнопка «Возобновить» в UI — генерация
-                # продолжится по манифесту с текущего места.
+            except EngineUnavailable as err:
+                # Движок временно недоступен (троттлинг edge, незапущенный
+                # сервис и т.п.). Это не провал: пауза + кнопка «Возобновить»
+                # в UI — генерация продолжится по манифесту с текущего места.
                 logger.warning(f"Job {payload.job_id} paused: {err}")
                 update_job(payload.job_id, status=JobStatus.PAUSED, error=str(err))
             except Exception as err:  # pragma: no cover
@@ -264,10 +263,13 @@ class JobRunner:
                 f"Resuming job {job_id}: {len(completed_files)} chunks already done, "
                 f"skipping to next incomplete chunk"
             )
-            # Clean up any stale .tmp files from a previous interrupted chunk
-            for tmp_file in output_dir.glob("*.mp3.tmp"):
-                tmp_file.unlink(missing_ok=True)
-                logger.debug(f"Cleaned up stale temp file: {tmp_file.name}")
+            # Clean up any stale temp files from a previous interrupted chunk
+            # (current naming keeps the suffix: chapter_..._part_....tmp.mp3;
+            # the legacy *.mp3.tmp pattern is also cleaned up).
+            for pattern in ("*.tmp.mp3", "*.mp3.tmp"):
+                for tmp_file in output_dir.glob(pattern):
+                    tmp_file.unlink(missing_ok=True)
+                    logger.debug(f"Cleaned up stale temp file: {tmp_file.name}")
         else:
             logger.info(f"Starting job {job_id} for {source_path}")
 
@@ -277,20 +279,22 @@ class JobRunner:
         if not chapters:
             raise ValueError("Book text is empty after parsing.")
 
-        engine = TTSEngine(
-            engine=engine_name, voice=voice, speed=speed,
-            use_gpu=use_gpu, use_deepspeed=use_deepspeed, low_vram=low_vram,
+        request = EngineRequest(
+            voice=voice,
+            speed=speed,
+            use_gpu=use_gpu,
+            options={"use_deepspeed": use_deepspeed, "low_vram": low_vram},
         )
-        is_xtts = engine.engine_mode == "xtts"
-        is_edge = engine.engine_mode == "edge"
+        if engine_name == "auto":
+            engine = resolve_auto(request)
+        else:
+            engine = create(engine_name, request)
+        engine_id = getattr(engine, "id", "unknown")
 
-        # Choose chunk size per engine.
-        # Edge TTS supports up to ~3000 chars — use larger chunks
-        # to reduce request count and avoid rate limits.
-        chunk_size = (
-            settings.edge_max_chars_per_chunk if is_edge
-            else settings.max_chars_per_chunk
-        )
+        # Chunk size comes from the engine's declared capabilities. The text
+        # is passed raw: normalization (numbers/punctuation, stress marks,
+        # pause hack) happens inside each engine adapter.
+        chunk_size = engine.capabilities.max_chars
 
         # Plan: list of (chapter_num, part_num, sub_part_num, raw_text)
         plan: list[tuple[int, int, int, str]] = []
@@ -302,29 +306,11 @@ class JobRunner:
             for part_idx, chunk in enumerate(chunks, start=1):
                 plan.append((chapter.number, part_idx, 0, chunk))
 
-        # Normalize text and add pauses.
-        # XTTS: numbers only (BPE tokenizer drops stress marks) + pause hack.
-        # VITS: full normalization with ruaccent stress and ё + pause hack.
-        # Edge TTS: no stress marks, no pause hack (neural TTS handles prosody).
-        _PAUSE_MARKER_RE = re.compile(r"(?<=[.!?])\s+(?=[А-ЯA-Z])")
-
-        sub_plan: list[tuple[int, int, int, str]] = []
-        for chapter_num, part_num, _, chunk in plan:
-            if is_edge:
-                normalized = normalize_text_no_accents(chunk)
-            elif is_xtts:
-                normalized = normalize_text_for_xtts(chunk)
-                normalized = _PAUSE_MARKER_RE.sub("  ", normalized)
-            else:
-                normalized = normalize_text(chunk)
-                normalized = _PAUSE_MARKER_RE.sub("  ", normalized)
-            sub_plan.append((chapter_num, part_num, 0, normalized))
-
-        total = len(sub_plan)
+        total = len(plan)
 
         # ── Build filename set for current plan (for resume integrity) ────
         current_filenames: set[str] = set()
-        for chapter_num, part_num, sub_part_num, _ in sub_plan:
+        for chapter_num, part_num, sub_part_num, _ in plan:
             if sub_part_num:
                 current_filenames.add(
                     f"chapter_{chapter_num:03d}_part_{part_num:03d}_{sub_part_num:03d}.mp3"
@@ -355,7 +341,7 @@ class JobRunner:
         # Strip stale entries — only keep valid ones
         existing_files = existing_meta.get("files", [])
         manifest: dict = {
-            "engine": getattr(engine, "engine_mode", "unknown"),
+            "engine": engine_id,
             "device": getattr(engine, "device", "cpu"),
             "speaker": voice,
             "chunk_size": chunk_size,
@@ -378,40 +364,30 @@ class JobRunner:
                     {"number": chapter.number, "title": chapter.title}
                 )
 
-        # Edge has its own 10-attempt retry loop (with backoff, voice rotation
-        # and cool-downs) inside TTSEngine — re-running that whole loop here
-        # only multiplies the request storm against Microsoft (up to ~90
-        # connections per chunk) and worsens IP throttling. One outer attempt
-        # for edge; other engines keep the original 3.
-        outer_attempts = 1 if is_edge else 3
+        # Engines with owns_retry=True (edge) run their own retry/backoff
+        # loop — re-running it here would multiply the request storm against
+        # the service. Other engines get one generic 3-attempt retry.
+        # EngineUnavailable is never retried: the job is paused instead.
+        outer_attempts = 1 if engine.capabilities.owns_retry else 3
 
         @retry(
             stop=stop_after_attempt(outer_attempts),
             wait=wait_exponential(multiplier=1, min=2, max=10),
-            retry=retry_if_exception_type(Exception),
+            retry=retry_if_exception(_retryable_exception),
             reraise=True,
         )
-        def synthesize_with_retry(chunk_text: str, out_path: Path):
-            current_max = len(chunk_text)
-            while True:
-                try:
-                    engine.synthesize_to_file(chunk_text[:current_max], out_path)
-                    break
-                except MemoryError:
-                    current_max = max(
-                        settings.min_chars_per_chunk,
-                        int(current_max * settings.memory_reduction_factor),
-                    )
-                    if current_max <= settings.min_chars_per_chunk:
-                        raise
+        def synthesize_with_retry(chunk_text: str, out_path: Path) -> None:
+            engine.synthesize(chunk_text, out_path)
 
-        for chapter_num, part_num, sub_part_num, text in sub_plan:
+        for chapter_num, part_num, sub_part_num, text in plan:
             if sub_part_num:
                 filename = f"chapter_{chapter_num:03d}_part_{part_num:03d}_{sub_part_num:03d}.mp3"
             else:
                 filename = f"chapter_{chapter_num:03d}_part_{part_num:03d}.mp3"
             out_file = output_dir / filename
-            tmp_file = output_dir / f"{filename}.tmp"
+            # Temporary path keeps the .mp3 suffix (real MP3 is written by
+            # the engine) and is renamed atomically to the final target.
+            tmp_file = out_file.with_name(f"{out_file.stem}.tmp{out_file.suffix}")
 
             # ── Skip already-completed chunks ──────────────────────────────
             if filename in valid_completed and out_file.exists():
@@ -434,9 +410,9 @@ class JobRunner:
             tmp_file.unlink(missing_ok=True)
 
             logger.debug(f"Synthesizing {filename}...")
-            # Atomic write: synthesize to .tmp first, then rename
+            # Atomic write: synthesize to .tmp.mp3 first, then rename
             synthesize_with_retry(text, tmp_file)
-            tmp_file.rename(out_file)
+            tmp_file.replace(out_file)
 
             done += 1
             progress = min(done / total, 1.0)

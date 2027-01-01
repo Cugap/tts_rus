@@ -3,31 +3,39 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app import job_runner, main, text_processing
+from app.engines import EngineCapabilities, EngineRequest
+from app.engines.xtts import XTTS_DEFAULT_SPEAKER, resolve_speaker_wav
 from app.models import JobStatus
 from app.storage import init_db
-from app.tts_engine import XTTS_DEFAULT_SPEAKER, XTTS_MODEL_DIR, TTSEngine
 
 
-class FakeTTSEngine:
-    def __init__(
-        self, engine: str = "auto", voice: str = "default", speed: float = 1.0,
-        use_gpu: bool = True, use_deepspeed: bool = False, low_vram: bool = False,
-    ):
-        self.requested_engine = engine
-        self.voice = voice
-        self.speed = speed
-        self.use_gpu = use_gpu
-        self.use_deepspeed = use_deepspeed
-        self.low_vram = low_vram
-        self.engine_mode = "fake_tts"
-        self.device = "cpu"
+class FakeEngine:
+    id = "fake_tts"
+    device = "cpu"
+    capabilities = EngineCapabilities(
+        max_chars=300,
+        streaming=False,
+        stress_marks="none",
+        cloning=False,
+        needs_gpu=False,
+        supports_gpu=False,
+        license="test",
+        owns_retry=False,
+    )
 
-    def synthesize_to_file(self, text: str, out_path: Path) -> None:
+    def __init__(self, request: EngineRequest | None = None) -> None:
+        self.request = request
+
+    def voices(self):
+        return []
+
+    def synthesize(self, text: str, out_path: Path) -> None:
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_bytes(f"FAKE_WAV:{len(text)}".encode("utf-8"))
+        out_path.write_bytes(f"FAKE_MP3:{len(text)}".encode("utf-8"))
 
 
 def test_api_create_job_and_get_status(tmp_path, monkeypatch) -> None:
@@ -38,11 +46,13 @@ def test_api_create_job_and_get_status(tmp_path, monkeypatch) -> None:
 
     monkeypatch.setattr(main.settings, "db_path", db_path)
     monkeypatch.setattr(main.settings, "output_dir", output_dir)
-    monkeypatch.setattr(job_runner, "TTSEngine", FakeTTSEngine)
+    monkeypatch.setattr(main.settings, "concat_enabled", False)
+    monkeypatch.setattr(job_runner, "create", lambda name, request: FakeEngine(request))
+    monkeypatch.setattr(job_runner, "resolve_auto", lambda request: FakeEngine(request))
     monkeypatch.setattr(text_processing, "get_accentizer", lambda: False)
 
     init_db()
-    main.runner = job_runner.JobRunner()
+    monkeypatch.setattr(main, "runner", job_runner.JobRunner())
 
     with TestClient(main.app) as client:
         book_text = (
@@ -94,17 +104,11 @@ def test_api_create_job_and_get_status(tmp_path, monkeypatch) -> None:
         assert generated.exists()
 
 
-def test_tts_engine_resolve_speaker_wav() -> None:
-    engine = TTSEngine(engine="sapi", voice="default", use_gpu=False)
+def test_tts_engine_resolve_speaker_wav(tmp_path: Path) -> None:
+    custom = tmp_path / "my_voice.wav"
+    custom.write_bytes(b"\x00" * 100)
+    assert resolve_speaker_wav(str(custom)) == str(custom)
 
-    # "default" → prefers my_voice.wav if exists, else speakers_xtts.pth
-    resolved_default = engine._resolve_speaker_wav("default")
-    if XTTS_DEFAULT_SPEAKER.exists():
-        assert resolved_default == str(XTTS_DEFAULT_SPEAKER)
-    else:
-        assert resolved_default == str(XTTS_MODEL_DIR / "speakers_xtts.pth")
-
-    # Known speaker file path
-    if XTTS_DEFAULT_SPEAKER.exists():
-        resolved = engine._resolve_speaker_wav(str(XTTS_DEFAULT_SPEAKER))
-        assert resolved == str(XTTS_DEFAULT_SPEAKER)
+    if not XTTS_DEFAULT_SPEAKER.exists():
+        pytest.skip(f"Default XTTS speaker WAV not found: {XTTS_DEFAULT_SPEAKER}")
+    assert resolve_speaker_wav("default") == str(XTTS_DEFAULT_SPEAKER)

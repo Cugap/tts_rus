@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import pytest
 
-import app.tts_engine as tte
-from app.tts_engine import CircuitBreaker, CircuitState
+import app.engines.edge as edge_mod
+from app.engines.edge import CircuitBreaker, CircuitState
 
 # Defaults from app/config.py (as of 2026-12-13).
 THRESHOLD = 4
@@ -26,7 +26,7 @@ INCIDENT_FAILURES = [0.0, 17.7, 39.1, 61.6, 153.8, 213.8, 240.3]
 def clock(monkeypatch):
     """Fake monotonic clock shared with CircuitBreaker."""
     state = {"t": 0.0}
-    monkeypatch.setattr(tte._time_module, "monotonic", lambda: state["t"])
+    monkeypatch.setattr(edge_mod._time_module, "monotonic", lambda: state["t"])
     return state
 
 

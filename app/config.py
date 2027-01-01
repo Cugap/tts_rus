@@ -59,7 +59,7 @@ class Settings(BaseSettings):
     edge_cb_half_open_successes: int = 2  # Successes needed in HALF_OPEN to close circuit
     # Сколько ждать восстановления цепи внутри одного чанка (OPEN → HALF_OPEN).
     # Один цикл на чанк: если сервис не восстановился — джоб уходит в паузу
-    # (EdgeCircuitUnavailable), а не в провал.
+    # (EngineUnavailable), а не в провал.
     edge_cb_wait_limit_s: float = 300.0
     # Голос уходит в блэклист после 2 NoAudioReceived подряд; автоматически
     # возвращается через это время (NoAudioReceived часто = троттлинг, а не
