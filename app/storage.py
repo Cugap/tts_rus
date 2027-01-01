@@ -7,6 +7,13 @@ from typing import Any
 from app.config import settings
 from app.models import JobStatus
 
+# Explicit column list: legacy engine-option columns in old jobs.db files are
+# left in place but no longer read or exposed.
+_JOB_COLUMNS = (
+    "id, source_path, output_dir, voice, speed, use_gpu, concat, "
+    "status, progress, error, meta_json"
+)
+
 
 def get_conn() -> sqlite3.Connection:
     conn = sqlite3.connect(settings.db_path)
@@ -38,16 +45,8 @@ def init_db() -> None:
             conn.execute("ALTER TABLE jobs ADD COLUMN concat INTEGER NOT NULL DEFAULT 1")
         except Exception:
             pass  # Column already exists
-        # Migration: add use_deepspeed column
-        try:
-            conn.execute("ALTER TABLE jobs ADD COLUMN use_deepspeed INTEGER NOT NULL DEFAULT 0")
-        except Exception:
-            pass
-        # Migration: add low_vram column
-        try:
-            conn.execute("ALTER TABLE jobs ADD COLUMN low_vram INTEGER NOT NULL DEFAULT 0")
-        except Exception:
-            pass
+        # Legacy columns in existing jobs.db (removed engine options) are left
+        # untouched: they have defaults and are no longer read or written.
         conn.commit()
 
 
@@ -59,15 +58,13 @@ def insert_job(
     speed: float,
     use_gpu: bool,
     concat: bool = True,
-    use_deepspeed: bool = False,
-    low_vram: bool = False,
 ) -> None:
     with get_conn() as conn:
         conn.execute(
             """
             INSERT INTO jobs (id, source_path, output_dir, voice, speed, use_gpu, concat,
-                              use_deepspeed, low_vram, status, progress, error, meta_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                              status, progress, error, meta_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 job_id,
@@ -77,8 +74,6 @@ def insert_job(
                 speed,
                 int(use_gpu),
                 int(concat),
-                int(use_deepspeed),
-                int(low_vram),
                 JobStatus.PENDING.value,
                 0.0,
                 None,
@@ -121,7 +116,9 @@ def update_job(
 
 def get_job(job_id: str) -> dict[str, Any] | None:
     with get_conn() as conn:
-        row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        row = conn.execute(
+            f"SELECT {_JOB_COLUMNS} FROM jobs WHERE id = ?", (job_id,)
+        ).fetchone()
     if row is None:
         return None
     item = dict(row)
@@ -131,7 +128,9 @@ def get_job(job_id: str) -> dict[str, Any] | None:
 
 def list_jobs() -> list[dict[str, Any]]:
     with get_conn() as conn:
-        rows = conn.execute("SELECT * FROM jobs ORDER BY rowid DESC").fetchall()
+        rows = conn.execute(
+            f"SELECT {_JOB_COLUMNS} FROM jobs ORDER BY rowid DESC"
+        ).fetchall()
     result: list[dict[str, Any]] = []
     for row in rows:
         item = dict(row)
@@ -144,7 +143,7 @@ def get_interrupted_jobs() -> list[dict[str, Any]]:
     """Return jobs that were interrupted (PENDING, RUNNING or PAUSED) and may be resumed."""
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT * FROM jobs WHERE status IN (?, ?, ?) ORDER BY rowid",
+            f"SELECT {_JOB_COLUMNS} FROM jobs WHERE status IN (?, ?, ?) ORDER BY rowid",
             (JobStatus.PENDING.value, JobStatus.RUNNING.value, JobStatus.PAUSED.value),
         ).fetchall()
     result: list[dict[str, Any]] = []

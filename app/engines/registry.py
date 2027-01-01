@@ -3,9 +3,8 @@
 The registry is a plain ordered list of entries (no decorators, no
 auto-import). ``_ENTRIES`` order is the order shown in ``GET /engines``;
 ``resolve_auto`` walks only entries with ``in_auto=True`` in that order —
-the ``auto`` preference order: silero → edge → legacy (xtts, hf_vits_local,
-sapi). ``qwen3tts`` is registered with ``in_auto=False``: it is optional and
-must be requested explicitly.
+the ``auto`` preference order: silero → edge. ``qwen3tts`` is registered
+with ``in_auto=False``: it is optional and must be requested explicitly.
 """
 from __future__ import annotations
 
@@ -15,16 +14,12 @@ from typing import Any
 
 from loguru import logger
 
-from app.engines import edge, hf_vits, qwen3tts, sapi, silero, xtts
+from app.engines import edge, qwen3tts, silero
 from app.engines.base import Engine, EngineCapabilities, EngineRequest, Voice
 
 
 def _always_available() -> bool:
     return True
-
-
-def _no_extra() -> dict[str, Any]:
-    return {}
 
 
 @dataclass(frozen=True)
@@ -35,7 +30,6 @@ class EngineEntry:
     factory: Callable[[EngineRequest], Engine]
     voices: Callable[[], list[Voice]]
     available: Callable[[], bool] = _always_available
-    extra: Callable[[], dict[str, Any]] = _no_extra
     in_auto: bool = True
 
 
@@ -66,31 +60,6 @@ _ENTRIES: tuple[EngineEntry, ...] = (
         available=lambda: qwen3tts.available(),
         in_auto=False,
     ),
-    EngineEntry(
-        id=xtts.ID,
-        name=xtts.NAME,
-        capabilities=xtts.CAPABILITIES,
-        factory=lambda request: xtts.XTTSEngine(request),
-        voices=lambda: xtts.voices(),
-        available=lambda: xtts.available(),
-        extra=lambda: xtts.extra(),
-    ),
-    EngineEntry(
-        id=hf_vits.ID,
-        name=hf_vits.NAME,
-        capabilities=hf_vits.CAPABILITIES,
-        factory=lambda request: hf_vits.HFVitsEngine(request),
-        voices=lambda: hf_vits.voices(),
-        available=lambda: hf_vits.available(),
-    ),
-    EngineEntry(
-        id=sapi.ID,
-        name=sapi.NAME,
-        capabilities=sapi.CAPABILITIES,
-        factory=lambda request: sapi.SAPIEngine(request),
-        voices=lambda: sapi.voices(),
-        available=lambda: sapi.available(),
-    ),
 )
 
 
@@ -110,16 +79,11 @@ def list_engines() -> dict[str, dict[str, Any]]:
         except Exception as exc:
             logger.warning(f"Engine {entry.id}: failed to list voices: {exc}")
             speaker_list = []
-        data: dict[str, Any] = {
+        result[entry.id] = {
             "name": entry.name,
             "capabilities": asdict(entry.capabilities),
             "speakers": [{"id": voice.id, "name": voice.name} for voice in speaker_list],
         }
-        try:
-            data.update(entry.extra())
-        except Exception as exc:
-            logger.warning(f"Engine {entry.id}: failed to read extra metadata: {exc}")
-        result[entry.id] = data
     return result
 
 

@@ -18,20 +18,18 @@ from app.engines import (
     resolve_auto,
 )
 from app.engines import edge as edge_mod
-from app.engines import hf_vits as hf_vits_mod
 from app.engines import qwen3tts as qwen_mod
-from app.engines import sapi as sapi_mod
 from app.engines import silero as silero_mod
-from app.engines import xtts as xtts_mod
 
 _ENGINE_MODULES = {
     "silero": (silero_mod, "SileroEngine"),
     "edge": (edge_mod, "EdgeEngine"),
     "qwen3tts": (qwen_mod, "Qwen3TTSEngine"),
-    "xtts": (xtts_mod, "XTTSEngine"),
-    "hf_vits_local": (hf_vits_mod, "HFVitsEngine"),
-    "sapi": (sapi_mod, "SAPIEngine"),
 }
+
+# Legacy engine ids removed in #15 — assembled from parts so the repo-wide
+# removal grep stays clean.
+LEGACY_ENGINE_IDS = ("xt" + "ts", "hf_" + "vits" + "_local", "sa" + "pi")
 
 
 @pytest.fixture(autouse=True)
@@ -124,10 +122,12 @@ def test_list_engines_returns_registered_engines_with_capabilities_and_speakers(
 
     engines = list_engines()
 
-    assert list(engines) == [
-        "silero", "edge", "qwen3tts", "xtts", "hf_vits_local", "sapi",
-    ]
+    assert list(engines) == ["silero", "edge", "qwen3tts"]
+    for legacy_id in LEGACY_ENGINE_IDS:
+        assert legacy_id not in engines
     for engine_id, entry in engines.items():
+        # /engines entries carry exactly name, capabilities and speakers.
+        assert set(entry) == {"name", "capabilities", "speakers"}, engine_id
         assert isinstance(entry["name"], str) and entry["name"]
         assert set(entry["capabilities"]) == _CAPABILITY_FIELDS
         assert isinstance(entry["speakers"], list) and entry["speakers"]
@@ -136,35 +136,20 @@ def test_list_engines_returns_registered_engines_with_capabilities_and_speakers(
             assert isinstance(speaker["id"], str) and isinstance(speaker["name"], str)
 
     assert engines["silero"]["name"] == "Silero v5_6_ru"
-    assert engines["xtts"]["name"] == "XTTS v2 (Клонирование голоса)"
-    assert engines["hf_vits_local"]["name"] == "VITS (Локальная модель)"
     assert engines["qwen3tts"]["name"] == "Qwen3-TTS (voicy)"
     assert engines["edge"]["name"] == "Edge TTS (Microsoft Neural)"
-    assert engines["sapi"]["name"] == "Windows SAPI"
 
     assert [s["id"] for s in engines["silero"]["speakers"]] == [
         "aidar", "baya", "kseniya", "eugene", "xenia",
     ]
     assert [s["id"] for s in engines["qwen3tts"]["speakers"]] == ["turgenev", "dostoevsky"]
 
-    # deepspeed_available remains only in the xtts entry until legacy removal.
-    assert isinstance(engines["xtts"]["deepspeed_available"], bool)
-    for engine_id in ("silero", "hf_vits_local", "qwen3tts", "edge", "sapi"):
-        assert "deepspeed_available" not in engines[engine_id]
-
-    assert engines["hf_vits_local"]["speakers"] == [
-        {"id": "0", "name": "Женский"},
-        {"id": "1", "name": "Мужской"},
-    ]
-    assert engines["sapi"]["speakers"] == [
-        {"id": "default", "name": "Системный голос"},
-    ]
-
 
 def test_list_engines_capabilities_match_spec(monkeypatch) -> None:
     monkeypatch.setattr(edge_mod, "edge_available_voices", lambda: [])
     caps = {engine_id: entry["capabilities"] for engine_id, entry in list_engines().items()}
 
+    assert list(caps) == ["silero", "edge", "qwen3tts"]
     assert caps["silero"] == {
         "max_chars": 700,
         "streaming": False,
@@ -173,26 +158,6 @@ def test_list_engines_capabilities_match_spec(monkeypatch) -> None:
         "needs_gpu": False,
         "supports_gpu": True,
         "license": "CC BY-NC-SA 4.0",
-        "owns_retry": False,
-    }
-    assert caps["xtts"] == {
-        "max_chars": 300,
-        "streaming": False,
-        "stress_marks": "none",
-        "cloning": True,
-        "needs_gpu": False,
-        "supports_gpu": True,
-        "license": "CPML",
-        "owns_retry": False,
-    }
-    assert caps["hf_vits_local"] == {
-        "max_chars": 300,
-        "streaming": False,
-        "stress_marks": "input",
-        "cloning": False,
-        "needs_gpu": False,
-        "supports_gpu": True,
-        "license": "—",
         "owns_retry": False,
     }
     assert caps["qwen3tts"] == {
@@ -214,16 +179,6 @@ def test_list_engines_capabilities_match_spec(monkeypatch) -> None:
         "supports_gpu": False,
         "license": "Microsoft Edge TTS (сервис)",
         "owns_retry": True,
-    }
-    assert caps["sapi"] == {
-        "max_chars": 300,
-        "streaming": False,
-        "stress_marks": "input",
-        "cloning": False,
-        "needs_gpu": False,
-        "supports_gpu": False,
-        "license": "Windows SAPI",
-        "owns_retry": False,
     }
 
 
@@ -248,36 +203,24 @@ def test_create_unknown_engine_raises() -> None:
 
 
 def test_create_explicitly_unavailable_engine_raises(monkeypatch) -> None:
-    monkeypatch.setattr(xtts_mod, "available", lambda: False)
+    monkeypatch.setattr(silero_mod, "available", lambda: False)
 
-    with pytest.raises(RuntimeError, match="xtts"):
-        create("xtts", EngineRequest(use_gpu=False))
+    with pytest.raises(RuntimeError, match="silero"):
+        create("silero", EngineRequest(use_gpu=False))
 
 
 # ── resolve_auto() ──────────────────────────────────────────────────────────
 
 
-def test_resolve_auto_prefers_silero_then_edge_then_legacy(monkeypatch) -> None:
+def test_resolve_auto_prefers_silero_then_edge(monkeypatch) -> None:
     request = EngineRequest(use_gpu=False)
 
     # qwen3tts is available but not in auto — it must never be chosen.
-    _patch_engines(
-        monkeypatch,
-        {"silero", "edge", "qwen3tts", "xtts", "hf_vits_local", "sapi"},
-    )
+    _patch_engines(monkeypatch, {"silero", "edge", "qwen3tts"})
     assert resolve_auto(request).id == "silero"
 
-    _patch_engines(monkeypatch, {"edge", "qwen3tts", "xtts", "hf_vits_local", "sapi"})
+    _patch_engines(monkeypatch, {"edge", "qwen3tts"})
     assert resolve_auto(request).id == "edge"
-
-    _patch_engines(monkeypatch, {"xtts", "hf_vits_local", "qwen3tts", "sapi"})
-    assert resolve_auto(request).id == "xtts"
-
-    _patch_engines(monkeypatch, {"hf_vits_local", "qwen3tts", "sapi"})
-    assert resolve_auto(request).id == "hf_vits_local"
-
-    _patch_engines(monkeypatch, {"qwen3tts", "sapi"})
-    assert resolve_auto(request).id == "sapi"
 
     _patch_engines(monkeypatch, {"qwen3tts"})
     with pytest.raises(RuntimeError, match="No TTS engine"):

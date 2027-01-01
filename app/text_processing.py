@@ -136,13 +136,10 @@ def normalize_numbers(text: str) -> str:
 
 
 def normalize_punctuation(text: str) -> str:
-    """Replace typographic characters absent from XTTS/VITS vocab with ASCII equivalents.
+    """Normalize typographic characters to plain, speakable punctuation.
 
-    Characters NOT in XTTS BPE vocab (verified against xtts_models/v2.0.2/vocab.json):
-      \u2013 (en dash), \u2014 (em dash), \u2026 (ellipsis),
-      \u201e (low-9 quote), \u201c/\u201d (curly quotes).
-
-    These produce audible artifacts because the model has no token for them.
+    Replaces em/en dashes, ellipsis, curly quotes and zero-width characters
+    with consistent forms suitable for Russian TTS engines.
     """
     text = text.replace("\u2014", " \u2014 ")  # em dash  — keep with spaces for pause
     text = text.replace("\u2013", " \u2014 ")  # en dash  → em dash with spaces (dialogue marker, ranges)
@@ -172,18 +169,6 @@ def normalize_text_no_accents(text: str) -> str:
     text = normalize_numbers(text)
     text = normalize_punctuation(text)
     return text
-
-
-def normalize_text_for_xtts(text: str) -> str:
-    """Normalize for XTTS: numbers only — no stress marks.
-
-    XTTS v2 uses a BPE tokenizer (VoiceBpeTokenizer) that strips Unicode
-    combining characters and other diacritics.  ``ruaccent`` stress markers
-    (``+`` or U+0301) are lost during tokenization, so we skip accent
-    injection entirely for XTTS and rely on the model's contextual
-    pronunciation instead.
-    """
-    return normalize_text_no_accents(text)
 
 
 SUPPORTED_BOOK_EXTENSIONS = {".txt", ".fb2"}

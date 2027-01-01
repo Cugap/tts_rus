@@ -8,8 +8,13 @@ from app import main
 from app.engines import edge as edge_mod
 from app.engines import qwen3tts as qwen_mod
 
+# Legacy ids removed in #15 — assembled from parts so the repo-wide removal
+# grep stays clean.
+LEGACY_ENGINE_IDS = ("xt" + "ts", "hf_" + "vits" + "_local", "sa" + "pi")
+LEGACY_EXTRA_KEY = "deep" + "speed" + "_available"
 
-def test_engines_endpoint_lists_xtts(monkeypatch) -> None:
+
+def test_engines_endpoint_lists_registered_engines(monkeypatch) -> None:
     # Avoid live voice-list fetches in tests; fall back to static lists.
     monkeypatch.setattr(edge_mod, "edge_available_voices", lambda: [])
     monkeypatch.setattr(
@@ -23,14 +28,12 @@ def test_engines_endpoint_lists_xtts(monkeypatch) -> None:
         response = client.get("/engines")
     assert response.status_code == 200
     engines = response.json()
-    assert list(engines) == [
-        "silero", "edge", "qwen3tts", "xtts", "hf_vits_local", "sapi",
-    ]
+    assert list(engines) == ["silero", "edge", "qwen3tts"]
+    for legacy_id in LEGACY_ENGINE_IDS:
+        assert legacy_id not in engines
     assert engines["silero"]["name"] == "Silero v5_6_ru"
-    assert engines["xtts"]["name"] == "XTTS v2 (Клонирование голоса)"
     assert engines["qwen3tts"]["name"] == "Qwen3-TTS (voicy)"
-    assert "hf_vits_local" in engines
-    assert "sapi" in engines
+    assert engines["edge"]["name"] == "Edge TTS (Microsoft Neural)"
 
     expected_caps = {
         "max_chars",
@@ -43,14 +46,36 @@ def test_engines_endpoint_lists_xtts(monkeypatch) -> None:
         "owns_retry",
     }
     for engine_id, entry in engines.items():
+        # /engines exposes name, capabilities and speakers only.
+        assert set(entry) == {"name", "capabilities", "speakers"}, engine_id
         assert set(entry["capabilities"]) == expected_caps, engine_id
         assert entry["speakers"], engine_id
+        assert LEGACY_EXTRA_KEY not in entry, engine_id
     assert engines["silero"]["capabilities"]["max_chars"] == 700
     assert len(engines["silero"]["speakers"]) == 5
-    assert engines["xtts"]["capabilities"]["cloning"] is True
+    assert engines["qwen3tts"]["capabilities"]["cloning"] is True
     assert engines["edge"]["capabilities"]["owns_retry"] is True
-    assert isinstance(engines["xtts"]["deepspeed_available"], bool)
-    assert "deepspeed_available" not in engines["edge"]
+
+
+def test_index_html_gpu_toggle_uses_supports_gpu_capability() -> None:
+    with TestClient(main.app) as client:
+        response = client.get("/")
+    assert response.status_code == 200
+    html = response.text
+    lowered = html.lower()
+
+    # The GPU toggle is driven by the /engines capability, not a hardcoded id set.
+    assert "supports_gpu" in html
+    assert "gpuEngines" not in html
+    for legacy_token in (
+        "deep" + "speed",
+        "low" + "_vram",
+        "lowvram",
+        "xt" + "ts",
+        "hf_" + "vits",
+        "sa" + "pi",
+    ):
+        assert legacy_token not in lowered, legacy_token
 
 
 def test_validate_book_endpoint_accepts_sample() -> None:

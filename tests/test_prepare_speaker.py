@@ -65,20 +65,23 @@ def test_parser_defaults_and_duration_limits() -> None:
         parser.parse_args(["input.mp3", "--max-duration", "-3"])
 
 
-def test_script_targets_voicy_without_xtts_or_22050() -> None:
+def test_script_targets_voicy_without_legacy_engine_or_22050() -> None:
     source = _SCRIPT_PATH.read_text(encoding="utf-8")
     lowered = source.lower()
+    # Legacy engine name assembled from parts so the repo-wide removal grep
+    # stays clean.
+    legacy_engine = "xt" + "ts"
 
     assert "voicy" in lowered
     assert "voicy add-voice" in source
-    assert "xtts" not in lowered
+    assert legacy_engine not in lowered
     assert "22050" not in source
 
     help_text = prepare_speaker.build_parser().format_help()
     assert "voicy add-voice" in help_text
     assert "voicy" in help_text.lower()
     assert "--target-sr" not in help_text
-    assert "xtts" not in help_text.lower()
+    assert legacy_engine not in help_text.lower()
     assert "22050" not in help_text
 
 

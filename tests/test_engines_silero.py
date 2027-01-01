@@ -14,11 +14,8 @@ from app import main
 from app import text_processing as tp
 from app.engines import Engine, EngineRequest, create, list_engines, resolve_auto
 from app.engines import edge as edge_mod
-from app.engines import hf_vits as hf_vits_mod
 from app.engines import qwen3tts as qwen_mod
-from app.engines import sapi as sapi_mod
 from app.engines import silero as silero_mod
-from app.engines import xtts as xtts_mod
 
 EXPECTED_VOICES = ["aidar", "baya", "kseniya", "eugene", "xenia"]
 
@@ -120,17 +117,15 @@ def test_list_engines_includes_silero_with_capabilities_and_voices(monkeypatch) 
 
     engines = list_engines()
 
-    assert list(engines) == [
-        "silero", "edge", "qwen3tts", "xtts", "hf_vits_local", "sapi",
-    ]
+    assert list(engines) == ["silero", "edge", "qwen3tts"]
     entry = engines["silero"]
+    assert set(entry) == {"name", "capabilities", "speakers"}
     assert entry["name"] == "Silero v5_6_ru"
     assert entry["capabilities"] == EXPECTED_SILERO_CAPABILITIES
     assert [s["id"] for s in entry["speakers"]] == EXPECTED_VOICES
     for speaker in entry["speakers"]:
         assert set(speaker) == {"id", "name"}
         assert speaker["name"]
-    assert "deepspeed_available" not in entry
 
 
 def test_available_requires_both_model_file_and_torch(tmp_path: Path, monkeypatch) -> None:
@@ -209,8 +204,6 @@ def test_auto_falls_back_to_edge_when_silero_unavailable(
 
     monkeypatch.setattr(edge_mod, "available", lambda: True)
     monkeypatch.setattr(edge_mod, "EdgeEngine", FakeEdge)
-    for module in (xtts_mod, hf_vits_mod, sapi_mod):
-        monkeypatch.setattr(module, "available", lambda: False)
 
     engine = resolve_auto(EngineRequest(use_gpu=False))
 
