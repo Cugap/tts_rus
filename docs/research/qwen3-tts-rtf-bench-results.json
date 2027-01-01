@@ -100,7 +100,7 @@
     },
     "vmhwm_mib": 3212.1
   },
-  "verdict": "Even on a clean idle machine Qwen3-TTS on CPU (voicy GGUF q5_k) does not fit the 2-3 h/book budget: RTF 0.67 => 5.4-8.1 h for 8-12 h of audio (budget requires RTF <= 0.17-0.38). Under extraneous load RTF degrades to 2.20 (18-26 h/book). Usable as background/overnight batch, not within budget.",
+  "verdict": "Qwen3-TTS on the Radeon 8060S iGPU via Vulkan (voicy, GGUF q5_k) on clean machine: RTF 0.49 (0.510/0.487/0.488) => 3.9-5.9 h for 8-12 h of audio; peak RSS 2.8 GiB. That is 1.36x faster than CPU on the same machine (RTF 0.67, 5.4-8.1 h/book). Neither fits the original 2-3 h/book budget (needs RTF <= 0.17-0.38), but owner considers the time acceptable (quality is the deciding factor). Under extraneous load CPU degraded to RTF 2.20; Vulkan not tested under load. Vulkan/iGPU is the fastest local path on this machine; usable as the GPU-mode candidate.",
   "side_observations": [
     "voicy ggml_vulkan detects AMD Radeon 8060S iGPU (RADV STRIX_HALO, unified memory); --cpu forced CPU backend.",
     "One RUAccent stress-marking call failed on chunk 2: ONNX Runtime error 'BroadcastIterator ... 512 by 588' (phrase >512 tokens) — that phrase was left without stress marks."
@@ -144,5 +144,51 @@
       "12h_audio": 8.1
     },
     "vmhwm_mib": 3192.4
+  },
+  "run_4_vulkan_idle_full": {
+    "note": "Vulkan iGPU (Radeon 8060S) via voicy without --cpu (status device=vulkan). Clean machine: no game, load average 0.78 before run, memory pressure 0. Same text/voice/chunks as runs 1 and 3. peak_vmhwm_mib 2786.4; system MemAvailable delta during synthesis 94.9 MiB (server already had models loaded before baseline).",
+    "voice": "turgenev",
+    "chunks": 3,
+    "total_chars": 6000,
+    "total_audio_seconds": 395.0,
+    "total_audio_minutes": 6.58,
+    "total_gen_seconds": 194.9,
+    "rtf": 0.493,
+    "peak_rss_mib_sampled": 2786.4,
+    "per_chunk": [
+      {
+        "chunk": 1,
+        "chars": 1687,
+        "gen_seconds": 52.01,
+        "audio_seconds": 102.0,
+        "rtf": 0.51
+      },
+      {
+        "chunk": 2,
+        "chars": 2439,
+        "gen_seconds": 87.79,
+        "audio_seconds": 180.16,
+        "rtf": 0.487
+      },
+      {
+        "chunk": 3,
+        "chars": 1798,
+        "gen_seconds": 55.12,
+        "audio_seconds": 112.88,
+        "rtf": 0.488
+      }
+    ],
+    "book_projections_hours": {
+      "8h_audio": 3.9,
+      "10h_audio": 4.9,
+      "12h_audio": 5.9
+    },
+    "vmhwm_mib": 2786.4,
+    "mem_sampler": {
+      "base_avail_kb": 79190736,
+      "min_avail_kb": 79093520,
+      "peak_system_mem_delta_mib": 94.9,
+      "peak_vmhwm_mib": 2786.4
+    }
   }
 }
