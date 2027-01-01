@@ -1,0 +1,167 @@
+{
+  "chapter": [
+    {
+      "blind": "chapter/chapter_01.mp3",
+      "source": "qwen_turgenev_chapter.mp3",
+      "engine": "qwen3tts",
+      "voice": "turgenev",
+      "variant": "plain (voicy auto RUAccent)"
+    },
+    {
+      "blind": "chapter/chapter_02.mp3",
+      "source": "silero_aidar_chapter.mp3",
+      "engine": "silero",
+      "voice": "aidar",
+      "variant": "plain"
+    },
+    {
+      "blind": "chapter/chapter_03.mp3",
+      "source": "silero_kseniya_chapter.mp3",
+      "engine": "silero",
+      "voice": "kseniya",
+      "variant": "plain"
+    },
+    {
+      "blind": "chapter/chapter_04.mp3",
+      "source": "edge_svetlana_chapter.mp3",
+      "engine": "edge",
+      "voice": "ru-RU-SvetlanaNeural",
+      "variant": "plain"
+    },
+    {
+      "blind": "chapter/chapter_05.mp3",
+      "source": "edge_dmitry_chapter.mp3",
+      "engine": "edge",
+      "voice": "ru-RU-DmitryNeural",
+      "variant": "plain"
+    },
+    {
+      "blind": "chapter/chapter_06.mp3",
+      "source": "silero_xenia_chapter.mp3",
+      "engine": "silero",
+      "voice": "xenia",
+      "variant": "plain"
+    },
+    {
+      "blind": "chapter/chapter_07.mp3",
+      "source": "silero_baya_chapter.mp3",
+      "engine": "silero",
+      "voice": "baya",
+      "variant": "plain"
+    },
+    {
+      "blind": "chapter/chapter_08.mp3",
+      "source": "qwen_dostoevsky_chapter.mp3",
+      "engine": "qwen3tts",
+      "voice": "dostoevsky",
+      "variant": "plain (voicy auto RUAccent)"
+    },
+    {
+      "blind": "chapter/chapter_09.mp3",
+      "source": "silero_eugene_chapter.mp3",
+      "engine": "silero",
+      "voice": "eugene",
+      "variant": "plain"
+    }
+  ],
+  "stress": [
+    {
+      "blind": "stress/stress_01.mp3",
+      "source": "silero_baya_stress_plain.mp3",
+      "engine": "silero",
+      "voice": "baya",
+      "variant": "plain"
+    },
+    {
+      "blind": "stress/stress_02.mp3",
+      "source": "silero_eugene_stress_plus.mp3",
+      "engine": "silero",
+      "voice": "eugene",
+      "variant": "explicit +"
+    },
+    {
+      "blind": "stress/stress_03.mp3",
+      "source": "silero_eugene_stress_plain.mp3",
+      "engine": "silero",
+      "voice": "eugene",
+      "variant": "plain"
+    },
+    {
+      "blind": "stress/stress_04.mp3",
+      "source": "qwen_turgenev_stress_plain.mp3",
+      "engine": "qwen3tts",
+      "voice": "turgenev",
+      "variant": "plain (voicy auto RUAccent)"
+    },
+    {
+      "blind": "stress/stress_05.mp3",
+      "source": "edge_dmitry_stress_plain.mp3",
+      "engine": "edge",
+      "voice": "ru-RU-DmitryNeural",
+      "variant": "plain"
+    },
+    {
+      "blind": "stress/stress_06.mp3",
+      "source": "silero_kseniya_stress_plain.mp3",
+      "engine": "silero",
+      "voice": "kseniya",
+      "variant": "plain"
+    },
+    {
+      "blind": "stress/stress_07.mp3",
+      "source": "edge_svetlana_stress_plain.mp3",
+      "engine": "edge",
+      "voice": "ru-RU-SvetlanaNeural",
+      "variant": "plain"
+    },
+    {
+      "blind": "stress/stress_08.mp3",
+      "source": "silero_baya_stress_plus.mp3",
+      "engine": "silero",
+      "voice": "baya",
+      "variant": "explicit +"
+    },
+    {
+      "blind": "stress/stress_09.mp3",
+      "source": "silero_aidar_stress_plus.mp3",
+      "engine": "silero",
+      "voice": "aidar",
+      "variant": "explicit +"
+    },
+    {
+      "blind": "stress/stress_10.mp3",
+      "source": "silero_kseniya_stress_plus.mp3",
+      "engine": "silero",
+      "voice": "kseniya",
+      "variant": "explicit +"
+    },
+    {
+      "blind": "stress/stress_11.mp3",
+      "source": "qwen_turgenev_stress_u0301.mp3",
+      "engine": "qwen3tts",
+      "voice": "turgenev",
+      "variant": "explicit U+0301"
+    },
+    {
+      "blind": "stress/stress_12.mp3",
+      "source": "silero_xenia_stress_plus.mp3",
+      "engine": "silero",
+      "voice": "xenia",
+      "variant": "explicit +"
+    },
+    {
+      "blind": "stress/stress_13.mp3",
+      "source": "silero_xenia_stress_plain.mp3",
+      "engine": "silero",
+      "voice": "xenia",
+      "variant": "plain"
+    },
+    {
+      "blind": "stress/stress_14.mp3",
+      "source": "silero_aidar_stress_plain.mp3",
+      "engine": "silero",
+      "voice": "aidar",
+      "variant": "plain"
+    }
+  ]
+}

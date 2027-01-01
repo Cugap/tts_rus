@@ -1,0 +1,13 @@
+<torch_package_0>.tts_package/multi_acc_v3_package.py:335: SyntaxWarning: "\^" is an invalid escape sequence. Such sequences will not work in the future. Did you mean "\\^"? A raw string is also an option.
+  text = re.sub(r'[^{}]'.format(self.symbols[3:] + '\^'), '', text)
+<torch_package_1>.tts_package/multi_acc_v3_package.py:335: SyntaxWarning: "\^" is an invalid escape sequence. Such sequences will not work in the future. Did you mean "\\^"? A raw string is also an option.
+  text = re.sub(r'[^{}]'.format(self.symbols[3:] + '\^'), '', text)
+<torch_package_2>.tts_package/multi_acc_v3_package.py:335: SyntaxWarning: "\^" is an invalid escape sequence. Such sequences will not work in the future. Did you mean "\\^"? A raw string is also an option.
+  text = re.sub(r'[^{}]'.format(self.symbols[3:] + '\^'), '', text)
+<torch_package_3>.tts_package/multi_acc_v3_package.py:335: SyntaxWarning: "\^" is an invalid escape sequence. Such sequences will not work in the future. Did you mean "\\^"? A raw string is also an option.
+  text = re.sub(r'[^{}]'.format(self.symbols[3:] + '\^'), '', text)
+torch 2.16.0+cpu, text 570 chars
+threads= 1  audio= 34.51s  wall=  1.01s  1/RTF= 34.27x
+threads= 4  audio= 34.51s  wall=  1.00s  1/RTF= 34.45x
+threads= 8  audio= 34.51s  wall=  1.00s  1/RTF= 34.48x
+threads=32  audio= 34.51s  wall=  0.99s  1/RTF= 34.71x

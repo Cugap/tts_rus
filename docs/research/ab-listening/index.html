@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>Слепое прослушивание (#4)</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem}
+.card{border:1px solid #ccc;border-radius:8px;padding:.7rem 1rem;margin:.6rem 0}
+h3{margin:.2rem 0;font-size:1rem} audio{width:100%}
+label{font-size:.9rem;margin-right:.8rem} select{margin-left:.2rem}
+textarea{width:100%;height:12rem;font-family:monospace}
+input{margin-top:.4rem;padding:.2rem}
+</style></head><body>
+<h1>Слепое прослушивание: кандидаты против edge (#4)</h1>
+<p>Не открывайте mapping.json до конца. Слушатель: <input id="listener" placeholder="имя"></p>
+<h2>Глава (ранжирование)</h2>
+<div class="card">
+  <h3>Chapter chapter_01.mp3 <audio controls preload="none" src="chapter/chapter_01.mp3"></audio></h3>
+  <label>Натуральность (1–5): <select data-k="chapter" data-id="chapter/chapter_01.mp3" data-q="score"><option value="">—</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
+  <input placeholder="замечания" data-k="chapter" data-id="chapter/chapter_01.mp3" data-q="note" style="width:100%">
+</div>
+<div class="card">
+  <h3>Chapter chapter_02.mp3 <audio controls preload="none" src="chapter/chapter_02.mp3"></audio></h3>
+  <label>Натуральность (1–5): <select data-k="chapter" data-id="chapter/chapter_02.mp3" data-q="score"><option value="">—</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
+  <input placeholder="замечания" data-k="chapter" data-id="chapter/chapter_02.mp3" data-q="note" style="width:100%">
+</div>
+<div class="card">
+  <h3>Chapter chapter_03.mp3 <audio controls preload="none" src="chapter/chapter_03.mp3"></audio></h3>
+  <label>Натуральность (1–5): <select data-k="chapter" data-id="chapter/chapter_03.mp3" data-q="score"><option value="">—</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
+  <input placeholder="замечания" data-k="chapter" data-id="chapter/chapter_03.mp3" data-q="note" style="width:100%">
+</div>
+<div class="card">
+  <h3>Chapter chapter_04.mp3 <audio controls preload="none" src="chapter/chapter_04.mp3"></audio></h3>
+  <label>Натуральность (1–5): <select data-k="chapter" data-id="chapter/chapter_04.mp3" data-q="score"><option value="">—</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
+  <input placeholder="замечания" data-k="chapter" data-id="chapter/chapter_04.mp3" data-q="note" style="width:100%">
+</div>
+<div class="card">
+  <h3>Chapter chapter_05.mp3 <audio controls preload="none" src="chapter/chapter_05.mp3"></audio></h3>
+  <label>Натуральность (1–5): <select data-k="chapter" data-id="chapter/chapter_05.mp3" data-q="score"><option value="">—</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
+  <input placeholder="замечания" data-k="chapter" data-id="chapter/chapter_05.mp3" data-q="note" style="width:100%">
+</div>
+<div class="card">
+  <h3>Chapter chapter_06.mp3 <audio controls preload="none" src="chapter/chapter_06.mp3"></audio></h3>
+  <label>Натуральность (1–5): <select data-k="chapter" data-id="chapter/chapter_06.mp3" data-q="score"><option value="">—</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
+  <input placeholder="замечания" data-k="chapter" data-id="chapter/chapter_06.mp3" data-q="note" style="width:100%">
+</div>
+<div class="card">
+  <h3>Chapter chapter_07.mp3 <audio controls preload="none" src="chapter/chapter_07.mp3"></audio></h3>
+  <label>Натуральность (1–5): <select data-k="chapter" data-id="chapter/chapter_07.mp3" data-q="score"><option value="">—</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
+  <input placeholder="замечания" data-k="chapter" data-id="chapter/chapter_07.mp3" data-q="note" style="width:100%">
+</div>
+<div class="card">
+  <h3>Chapter chapter_08.mp3 <audio controls preload="none" src="chapter/chapter_08.mp3"></audio></h3>
+  <label>Натуральность (1–5): <select data-k="chapter" data-id="chapter/chapter_08.mp3" data-q="score"><option value="">—</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
+  <input placeholder="замечания" data-k="chapter" data-id="chapter/chapter_08.mp3" data-q="note" style="width:100%">
+</div>
+<div class="card">
+  <h3>Chapter chapter_09.mp3 <audio controls preload="none" src="chapter/chapter_09.mp3"></audio></h3>
+  <label>Натуральность (1–5): <select data-k="chapter" data-id="chapter/chapter_09.mp3" data-q="score"><option value="">—</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
+  <input placeholder="замечания" data-k="chapter" data-id="chapter/chapter_09.mp3" data-q="note" style="width:100%">
+</div>
+<p>Итоговый рейтинг (лучший → худший, через запятую): <input id="rank" style="width:80%" placeholder="chapter_03, chapter_01, ..."></p>
+<p>Итоговый комментарий: <input id="comment" style="width:80%"></p>
+<h2>Пара на ударения</h2>
+<div class="card">
+  <h3>Stress stress_01.mp3 <audio controls preload="none" src="stress/stress_01.mp3"></audio></h3>
+  <label>за́мок (крепость): <select data-k="stress" data-id="stress/stress_01.mp3" data-w="за́мок (крепость)"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>замо́к (на двери): <select data-k="stress" data-id="stress/stress_01.mp3" data-w="замо́к (на двери)"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>за́мке: <select data-k="stress" data-id="stress/stress_01.mp3" data-w="за́мке"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>замо́ка: <select data-k="stress" data-id="stress/stress_01.mp3" data-w="замо́ка"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label>
+  <input placeholder="замечания" data-k="stress" data-id="stress/stress_01.mp3" data-q="note" style="width:100%">
+</div>
+<div class="card">
+  <h3>Stress stress_02.mp3 <audio controls preload="none" src="stress/stress_02.mp3"></audio></h3>
+  <label>за́мок (крепость): <select data-k="stress" data-id="stress/stress_02.mp3" data-w="за́мок (крепость)"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>замо́к (на двери): <select data-k="stress" data-id="stress/stress_02.mp3" data-w="замо́к (на двери)"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>за́мке: <select data-k="stress" data-id="stress/stress_02.mp3" data-w="за́мке"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>замо́ка: <select data-k="stress" data-id="stress/stress_02.mp3" data-w="замо́ка"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label>
+  <input placeholder="замечания" data-k="stress" data-id="stress/stress_02.mp3" data-q="note" style="width:100%">
+</div>
+<div class="card">
+  <h3>Stress stress_03.mp3 <audio controls preload="none" src="stress/stress_03.mp3"></audio></h3>
+  <label>за́мок (крепость): <select data-k="stress" data-id="stress/stress_03.mp3" data-w="за́мок (крепость)"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>замо́к (на двери): <select data-k="stress" data-id="stress/stress_03.mp3" data-w="замо́к (на двери)"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>за́мке: <select data-k="stress" data-id="stress/stress_03.mp3" data-w="за́мке"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>замо́ка: <select data-k="stress" data-id="stress/stress_03.mp3" data-w="замо́ка"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label>
+  <input placeholder="замечания" data-k="stress" data-id="stress/stress_03.mp3" data-q="note" style="width:100%">
+</div>
+<div class="card">
+  <h3>Stress stress_04.mp3 <audio controls preload="none" src="stress/stress_04.mp3"></audio></h3>
+  <label>за́мок (крепость): <select data-k="stress" data-id="stress/stress_04.mp3" data-w="за́мок (крепость)"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>замо́к (на двери): <select data-k="stress" data-id="stress/stress_04.mp3" data-w="замо́к (на двери)"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>за́мке: <select data-k="stress" data-id="stress/stress_04.mp3" data-w="за́мке"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>замо́ка: <select data-k="stress" data-id="stress/stress_04.mp3" data-w="замо́ка"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label>
+  <input placeholder="замечания" data-k="stress" data-id="stress/stress_04.mp3" data-q="note" style="width:100%">
+</div>
+<div class="card">
+  <h3>Stress stress_05.mp3 <audio controls preload="none" src="stress/stress_05.mp3"></audio></h3>
+  <label>за́мок (крепость): <select data-k="stress" data-id="stress/stress_05.mp3" data-w="за́мок (крепость)"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>замо́к (на двери): <select data-k="stress" data-id="stress/stress_05.mp3" data-w="замо́к (на двери)"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>за́мке: <select data-k="stress" data-id="stress/stress_05.mp3" data-w="за́мке"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>замо́ка: <select data-k="stress" data-id="stress/stress_05.mp3" data-w="замо́ка"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label>
+  <input placeholder="замечания" data-k="stress" data-id="stress/stress_05.mp3" data-q="note" style="width:100%">
+</div>
+<div class="card">
+  <h3>Stress stress_06.mp3 <audio controls preload="none" src="stress/stress_06.mp3"></audio></h3>
+  <label>за́мок (крепость): <select data-k="stress" data-id="stress/stress_06.mp3" data-w="за́мок (крепость)"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>замо́к (на двери): <select data-k="stress" data-id="stress/stress_06.mp3" data-w="замо́к (на двери)"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>за́мке: <select data-k="stress" data-id="stress/stress_06.mp3" data-w="за́мке"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>замо́ка: <select data-k="stress" data-id="stress/stress_06.mp3" data-w="замо́ка"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label>
+  <input placeholder="замечания" data-k="stress" data-id="stress/stress_06.mp3" data-q="note" style="width:100%">
+</div>
+<div class="card">
+  <h3>Stress stress_07.mp3 <audio controls preload="none" src="stress/stress_07.mp3"></audio></h3>
+  <label>за́мок (крепость): <select data-k="stress" data-id="stress/stress_07.mp3" data-w="за́мок (крепость)"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>замо́к (на двери): <select data-k="stress" data-id="stress/stress_07.mp3" data-w="замо́к (на двери)"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>за́мке: <select data-k="stress" data-id="stress/stress_07.mp3" data-w="за́мке"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>замо́ка: <select data-k="stress" data-id="stress/stress_07.mp3" data-w="замо́ка"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label>
+  <input placeholder="замечания" data-k="stress" data-id="stress/stress_07.mp3" data-q="note" style="width:100%">
+</div>
+<div class="card">
+  <h3>Stress stress_08.mp3 <audio controls preload="none" src="stress/stress_08.mp3"></audio></h3>
+  <label>за́мок (крепость): <select data-k="stress" data-id="stress/stress_08.mp3" data-w="за́мок (крепость)"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>замо́к (на двери): <select data-k="stress" data-id="stress/stress_08.mp3" data-w="замо́к (на двери)"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>за́мке: <select data-k="stress" data-id="stress/stress_08.mp3" data-w="за́мке"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>замо́ка: <select data-k="stress" data-id="stress/stress_08.mp3" data-w="замо́ка"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label>
+  <input placeholder="замечания" data-k="stress" data-id="stress/stress_08.mp3" data-q="note" style="width:100%">
+</div>
+<div class="card">
+  <h3>Stress stress_09.mp3 <audio controls preload="none" src="stress/stress_09.mp3"></audio></h3>
+  <label>за́мок (крепость): <select data-k="stress" data-id="stress/stress_09.mp3" data-w="за́мок (крепость)"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>замо́к (на двери): <select data-k="stress" data-id="stress/stress_09.mp3" data-w="замо́к (на двери)"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>за́мке: <select data-k="stress" data-id="stress/stress_09.mp3" data-w="за́мке"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>замо́ка: <select data-k="stress" data-id="stress/stress_09.mp3" data-w="замо́ка"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label>
+  <input placeholder="замечания" data-k="stress" data-id="stress/stress_09.mp3" data-q="note" style="width:100%">
+</div>
+<div class="card">
+  <h3>Stress stress_10.mp3 <audio controls preload="none" src="stress/stress_10.mp3"></audio></h3>
+  <label>за́мок (крепость): <select data-k="stress" data-id="stress/stress_10.mp3" data-w="за́мок (крепость)"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>замо́к (на двери): <select data-k="stress" data-id="stress/stress_10.mp3" data-w="замо́к (на двери)"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>за́мке: <select data-k="stress" data-id="stress/stress_10.mp3" data-w="за́мке"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>замо́ка: <select data-k="stress" data-id="stress/stress_10.mp3" data-w="замо́ка"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label>
+  <input placeholder="замечания" data-k="stress" data-id="stress/stress_10.mp3" data-q="note" style="width:100%">
+</div>
+<div class="card">
+  <h3>Stress stress_11.mp3 <audio controls preload="none" src="stress/stress_11.mp3"></audio></h3>
+  <label>за́мок (крепость): <select data-k="stress" data-id="stress/stress_11.mp3" data-w="за́мок (крепость)"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>замо́к (на двери): <select data-k="stress" data-id="stress/stress_11.mp3" data-w="замо́к (на двери)"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>за́мке: <select data-k="stress" data-id="stress/stress_11.mp3" data-w="за́мке"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>замо́ка: <select data-k="stress" data-id="stress/stress_11.mp3" data-w="замо́ка"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label>
+  <input placeholder="замечания" data-k="stress" data-id="stress/stress_11.mp3" data-q="note" style="width:100%">
+</div>
+<div class="card">
+  <h3>Stress stress_12.mp3 <audio controls preload="none" src="stress/stress_12.mp3"></audio></h3>
+  <label>за́мок (крепость): <select data-k="stress" data-id="stress/stress_12.mp3" data-w="за́мок (крепость)"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>замо́к (на двери): <select data-k="stress" data-id="stress/stress_12.mp3" data-w="замо́к (на двери)"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>за́мке: <select data-k="stress" data-id="stress/stress_12.mp3" data-w="за́мке"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>замо́ка: <select data-k="stress" data-id="stress/stress_12.mp3" data-w="замо́ка"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label>
+  <input placeholder="замечания" data-k="stress" data-id="stress/stress_12.mp3" data-q="note" style="width:100%">
+</div>
+<div class="card">
+  <h3>Stress stress_13.mp3 <audio controls preload="none" src="stress/stress_13.mp3"></audio></h3>
+  <label>за́мок (крепость): <select data-k="stress" data-id="stress/stress_13.mp3" data-w="за́мок (крепость)"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>замо́к (на двери): <select data-k="stress" data-id="stress/stress_13.mp3" data-w="замо́к (на двери)"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>за́мке: <select data-k="stress" data-id="stress/stress_13.mp3" data-w="за́мке"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>замо́ка: <select data-k="stress" data-id="stress/stress_13.mp3" data-w="замо́ка"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label>
+  <input placeholder="замечания" data-k="stress" data-id="stress/stress_13.mp3" data-q="note" style="width:100%">
+</div>
+<div class="card">
+  <h3>Stress stress_14.mp3 <audio controls preload="none" src="stress/stress_14.mp3"></audio></h3>
+  <label>за́мок (крепость): <select data-k="stress" data-id="stress/stress_14.mp3" data-w="за́мок (крепость)"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>замо́к (на двери): <select data-k="stress" data-id="stress/stress_14.mp3" data-w="замо́к (на двери)"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>за́мке: <select data-k="stress" data-id="stress/stress_14.mp3" data-w="за́мке"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label> <label>замо́ка: <select data-k="stress" data-id="stress/stress_14.mp3" data-w="замо́ка"><option value="">—</option><option>верно</option><option>неверно</option><option>неразборчиво</option></select></label>
+  <input placeholder="замечания" data-k="stress" data-id="stress/stress_14.mp3" data-q="note" style="width:100%">
+</div>
+<p><button onclick="collect()">Сформировать ответ</button></p>
+<textarea id="out" placeholder="здесь появится текст ответа — скопируйте и пришлите"></textarea>
+<script>
+function collect() {
+  const data = {listener: document.getElementById('listener').value,
+                 ranking: document.getElementById('rank').value,
+                 comment: document.getElementById('comment').value,
+                 chapter: {}, stress: {}, stress_notes: {}};
+  document.querySelectorAll('select[data-k="chapter"]').forEach(s => {
+    if (s.value) { data.chapter[s.dataset.id] = data.chapter[s.dataset.id] || {}; data.chapter[s.dataset.id][s.dataset.q] = s.value; }
+  });
+  document.querySelectorAll('input[data-k="chapter"]').forEach(s => {
+    if (s.value) { data.chapter[s.dataset.id] = data.chapter[s.dataset.id] || {}; data.chapter[s.dataset.id][s.dataset.q] = s.value; }
+  });
+  document.querySelectorAll('select[data-k="stress"]').forEach(s => {
+    data.stress[s.dataset.id] = data.stress[s.dataset.id] || {};
+    data.stress[s.dataset.id][s.dataset.w] = s.value;
+  });
+  document.querySelectorAll('input[data-k="stress"]').forEach(s => {
+    data.stress_notes[s.dataset.id] = s.value;
+  });
+  document.getElementById('out').value = JSON.stringify(data, null, 2);
+}
+</script></body></html>
