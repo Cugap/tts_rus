@@ -33,6 +33,14 @@ class Settings(BaseSettings):
     # Low VRAM — модель на CPU, перемещается на GPU только для инференса
     low_vram: bool = False
 
+    # Qwen3-TTS via voicy (external OpenAI-compatible HTTP service)
+    voicy_url: str = "http://127.0.0.1:8080"  # env VOICY_URL
+    # RTF ~0.5 clean / up to ~2.2 under load: a 2500-char chunk can take minutes.
+    voicy_synthesis_timeout_s: float = 600.0
+    voicy_voices_timeout_s: float = 3.0    # short: GET /engines must stay fast
+    voicy_voices_cache_s: float = 60.0     # TTL of the live voice list
+    voicy_voices_retry_s: float = 30.0     # cool-down after a failed voice-list fetch
+
     # Audio post-processing
     audio_normalize_peak: bool = True   # Нормализация пиковой громкости
     audio_trim_silence: bool = True     # Обрезка тишины в начале/конце

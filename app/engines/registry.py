@@ -1,8 +1,11 @@
 """Explicit ordered registry of TTS engines.
 
 The registry is a plain ordered list of entries (no decorators, no
-auto-import). Order of ``_ENTRIES`` is the legacy ``auto`` preference order:
-xtts → hf_vits_local → edge → sapi.
+auto-import). ``_ENTRIES`` order is the order shown in ``GET /engines``;
+``resolve_auto`` walks only entries with ``in_auto=True`` (currently the
+legacy ``auto`` preference order xtts → hf_vits_local → edge → sapi).
+``qwen3tts`` is registered but excluded from ``auto`` — it is optional and
+must be requested explicitly.
 """
 from __future__ import annotations
 
@@ -12,7 +15,7 @@ from typing import Any
 
 from loguru import logger
 
-from app.engines import edge, hf_vits, sapi, xtts
+from app.engines import edge, hf_vits, qwen3tts, sapi, xtts
 from app.engines.base import Engine, EngineCapabilities, EngineRequest, Voice
 
 
@@ -33,6 +36,7 @@ class EngineEntry:
     voices: Callable[[], list[Voice]]
     available: Callable[[], bool] = _always_available
     extra: Callable[[], dict[str, Any]] = _no_extra
+    in_auto: bool = True
 
 
 # Explicit ordered list — id → factory + metadata.
@@ -53,6 +57,15 @@ _ENTRIES: tuple[EngineEntry, ...] = (
         factory=lambda request: hf_vits.HFVitsEngine(request),
         voices=lambda: hf_vits.voices(),
         available=lambda: hf_vits.available(),
+    ),
+    EngineEntry(
+        id=qwen3tts.ID,
+        name=qwen3tts.NAME,
+        capabilities=qwen3tts.CAPABILITIES,
+        factory=lambda request: qwen3tts.Qwen3TTSEngine(request),
+        voices=lambda: qwen3tts.voices(),
+        available=lambda: qwen3tts.available(),
+        in_auto=False,
     ),
     EngineEntry(
         id=edge.ID,
@@ -121,7 +134,7 @@ def resolve_auto(request: EngineRequest) -> Engine:
     loading fails), log a warning and try the next candidate.
     """
     for entry in _ENTRIES:
-        if not entry.available():
+        if not entry.in_auto or not entry.available():
             continue
         try:
             return entry.factory(request)
