@@ -5,17 +5,39 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from app import main
+from app.engines import edge as edge_mod
 
 
-def test_engines_endpoint_lists_xtts() -> None:
+def test_engines_endpoint_lists_xtts(monkeypatch) -> None:
+    # Avoid a live voice-list fetch in tests; fall back to the static list.
+    monkeypatch.setattr(edge_mod, "edge_available_voices", lambda: [])
+
     with TestClient(main.app) as client:
         response = client.get("/engines")
     assert response.status_code == 200
     engines = response.json()
-    assert "xtts" in engines
+    assert list(engines) == ["xtts", "hf_vits_local", "edge", "sapi"]
     assert engines["xtts"]["name"] == "XTTS v2 (Клонирование голоса)"
     assert "hf_vits_local" in engines
     assert "sapi" in engines
+
+    expected_caps = {
+        "max_chars",
+        "streaming",
+        "stress_marks",
+        "cloning",
+        "needs_gpu",
+        "supports_gpu",
+        "license",
+        "owns_retry",
+    }
+    for engine_id, entry in engines.items():
+        assert set(entry["capabilities"]) == expected_caps, engine_id
+        assert entry["speakers"], engine_id
+    assert engines["xtts"]["capabilities"]["cloning"] is True
+    assert engines["edge"]["capabilities"]["owns_retry"] is True
+    assert isinstance(engines["xtts"]["deepspeed_available"], bool)
+    assert "deepspeed_available" not in engines["edge"]
 
 
 def test_validate_book_endpoint_accepts_sample() -> None:
