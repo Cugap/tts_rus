@@ -1,6 +1,6 @@
 # Silero TTS v5_6_ru: проверка фактов и поверхность интеграции
 
-Тикет: #3. Проверялись утверждения из `docs/tts-engine-research.md` §4.2.
+Тикет: #3. Проверялись утверждения из `docs/research/tts-engine-research.md` §4.2.
 Дата проверки: 2027-01-01. Первичные источники: репозиторий https://github.com/snakers4/silero-models (README, LICENSE, LICENSE_CIS, models.yml, wiki, issues), https://github.com/snakers4/silero-stress, PyPI, models.silero.ai, Hugging Face API. Репозиторий активен: последний push 2026-10-15, 6300 звёзд.
 
 ## 1. Вердикт

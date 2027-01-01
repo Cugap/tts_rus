@@ -1,7 +1,7 @@
 # Чек-лист удаления XTTS / HF VITS / Windows SAPI
 
 Решение по issue #8 (wayfinder), 2027-01-01. Сверено с §6.4
-`docs/tts-engine-research.md`, архитектурой #6 (`app/engines/`), решением #7
+`docs/research/tts-engine-research.md`, архитектурой #6 (`app/engines/`), решением #7
 (рефакторинг Python) и итогами A/B #4 (локальный движок подтверждён — Silero
 v5_6_ru, 4/5 = edge).
 

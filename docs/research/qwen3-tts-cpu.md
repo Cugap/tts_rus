@@ -3,7 +3,7 @@
 Исследование к issue #2 (wayfinder). Дата: 2027-01-01. Проверялось по первичным
 источникам: карточки моделей на Hugging Face (через API и raw README), репозитории
 GitHub, PyPI, arXiv, официальные issues. Перепроверялся раздел 4.1 документа
-`docs/tts-engine-research.md`. Все ссылки — в конце.
+`docs/research/tts-engine-research.md`. Все ссылки — в конце.
 
 ## 1. Вердикт
 
@@ -28,7 +28,7 @@ GitHub, PyPI, arXiv, официальные issues. Перепроверялся
   Runtime, «без PyTorch и без Python») — т.е. ударения по `U+0301` на CPU
   доступны, это не GPU-only.
 
-## 2. Фактчек раздела 4.1 (`docs/tts-engine-research.md`)
+## 2. Фактчек раздела 4.1 (`docs/research/tts-engine-research.md`)
 
 | Утверждение §4.1 | Статус | Уточнение / источник |
 |---|---|---|
