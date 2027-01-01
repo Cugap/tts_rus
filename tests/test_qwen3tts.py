@@ -23,6 +23,7 @@ from app.engines import edge as edge_mod
 from app.engines import hf_vits as hf_vits_mod
 from app.engines import qwen3tts as qwen_mod
 from app.engines import sapi as sapi_mod
+from app.engines import silero as silero_mod
 from app.engines import xtts as xtts_mod
 
 LIVE_VOICES_PAYLOAD = {
@@ -125,7 +126,7 @@ def test_create_qwen3tts_returns_engine_implementing_protocol() -> None:
 def test_resolve_auto_never_picks_qwen3tts(monkeypatch) -> None:
     from app.engines import resolve_auto
 
-    for module in (xtts_mod, hf_vits_mod, edge_mod, sapi_mod):
+    for module in (silero_mod, xtts_mod, hf_vits_mod, edge_mod, sapi_mod):
         monkeypatch.setattr(module, "available", lambda: False)
     monkeypatch.setattr(qwen_mod, "available", lambda: True)
 

@@ -6,6 +6,8 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 
+from loguru import logger
+
 try:
     from razdel import sentenize
 except ImportError:
@@ -20,6 +22,80 @@ _accentizer = None
 _accentizer_lock = threading.Lock()
 
 
+def _patch_ruaccent_v1(acc) -> None:
+    """Monkeypatch ruaccent 1.x models to provide token_type_ids for newer transformers."""
+    import numpy as np
+
+    # Monkeypatch accent_model to provide token_type_ids for newer transformers
+    def put_accent_patched(word):
+        lower_word = word.lower()
+        inputs = acc.accent_model.tokenizer(
+            lower_word, return_tensors="np"
+        )
+        if "token_type_ids" not in inputs:
+            inputs["token_type_ids"] = np.zeros_like(inputs["input_ids"])
+        inputs = {k: v.astype(np.int64) for k, v in inputs.items()}
+        outputs = acc.accent_model.session.run(None, inputs)
+        output_names = {
+            output_key.name: idx
+            for idx, output_key in enumerate(
+                acc.accent_model.session.get_outputs()
+            )
+        }
+        logits = outputs[output_names["logits"]]
+
+        e_x = np.exp(logits - np.max(logits))
+        probabilities = e_x / e_x.sum(axis=-1, keepdims=True)
+
+        scores = np.max(probabilities, axis=-1)[0]
+        labels = np.argmax(logits, axis=-1)[0]
+        pred_with_scores = [
+            {
+                "label": acc.accent_model.id2label[str(label)],
+                "score": float(score),
+            }
+            for label, score in zip(labels, scores)
+        ]
+
+        stressed_word = acc.accent_model.render_stress(
+            word, pred_with_scores
+        )
+        return stressed_word
+
+    acc.accent_model.put_accent = put_accent_patched
+
+    # Monkeypatch stress_usage_predictor as well
+    def predict_stress_usage_patched(text):
+        inputs = acc.stress_usage_predictor.tokenizer(
+            text,
+            return_offsets_mapping=True,
+            return_special_tokens_mask=True,
+            return_tensors="np",
+        )
+        offset_mapping, special_tokens_mask, input_ids = (
+            inputs.pop("offset_mapping")[0],
+            inputs.pop("special_tokens_mask")[0],
+            inputs["input_ids"][0],
+        )
+        if "token_type_ids" not in inputs:
+            inputs["token_type_ids"] = np.zeros_like(inputs["input_ids"])
+        inputs = {k: v.astype(np.int64) for k, v in inputs.items()}
+        outputs = acc.stress_usage_predictor.session.run(None, inputs)
+        logits = outputs[0]
+        maxes = np.max(logits, axis=-1, keepdims=True)
+        shifted_exp = np.exp(logits - maxes)
+        scores = shifted_exp / shifted_exp.sum(axis=-1, keepdims=True)
+        pre_entities = acc.stress_usage_predictor.collect_pre_entities(
+            text, input_ids, scores[0], offset_mapping, special_tokens_mask
+        )
+        grouped_entities = acc.stress_usage_predictor.aggregate_words(
+            pre_entities, "AVERAGE"
+        )
+        return grouped_entities
+
+    acc.stress_usage_predictor.predict_stress_usage = predict_stress_usage_patched
+
+
 def get_accentizer():
     global _accentizer
     if _accentizer is None:
@@ -27,83 +103,20 @@ def get_accentizer():
             if _accentizer is None:
                 try:
                     from ruaccent import RUAccent
-                    import numpy as np
 
                     _accentizer = RUAccent()
                     _accentizer.load(omograph_model_size="turbo", use_dictionary=True)
-
-                    # Monkeypatch accent_model to provide token_type_ids for newer transformers
-                    def put_accent_patched(word):
-                        lower_word = word.lower()
-                        inputs = _accentizer.accent_model.tokenizer(
-                            lower_word, return_tensors="np"
-                        )
-                        if "token_type_ids" not in inputs:
-                            inputs["token_type_ids"] = np.zeros_like(inputs["input_ids"])
-                        inputs = {k: v.astype(np.int64) for k, v in inputs.items()}
-                        outputs = _accentizer.accent_model.session.run(None, inputs)
-                        output_names = {
-                            output_key.name: idx
-                            for idx, output_key in enumerate(
-                                _accentizer.accent_model.session.get_outputs()
-                            )
-                        }
-                        logits = outputs[output_names["logits"]]
-
-                        e_x = np.exp(logits - np.max(logits))
-                        probabilities = e_x / e_x.sum(axis=-1, keepdims=True)
-
-                        scores = np.max(probabilities, axis=-1)[0]
-                        labels = np.argmax(logits, axis=-1)[0]
-                        pred_with_scores = [
-                            {
-                                "label": _accentizer.accent_model.id2label[str(label)],
-                                "score": float(score),
-                            }
-                            for label, score in zip(labels, scores)
-                        ]
-
-                        stressed_word = _accentizer.accent_model.render_stress(
-                            word, pred_with_scores
-                        )
-                        return stressed_word
-
-                    _accentizer.accent_model.put_accent = put_accent_patched
-
-                    # Monkeypatch stress_usage_predictor as well
-                    def predict_stress_usage_patched(text):
-                        inputs = _accentizer.stress_usage_predictor.tokenizer(
-                            text,
-                            return_offsets_mapping=True,
-                            return_special_tokens_mask=True,
-                            return_tensors="np",
-                        )
-                        offset_mapping, special_tokens_mask, input_ids = (
-                            inputs.pop("offset_mapping")[0],
-                            inputs.pop("special_tokens_mask")[0],
-                            inputs["input_ids"][0],
-                        )
-                        if "token_type_ids" not in inputs:
-                            inputs["token_type_ids"] = np.zeros_like(inputs["input_ids"])
-                        inputs = {k: v.astype(np.int64) for k, v in inputs.items()}
-                        outputs = _accentizer.stress_usage_predictor.session.run(None, inputs)
-                        logits = outputs[0]
-                        maxes = np.max(logits, axis=-1, keepdims=True)
-                        shifted_exp = np.exp(logits - maxes)
-                        scores = shifted_exp / shifted_exp.sum(axis=-1, keepdims=True)
-                        pre_entities = _accentizer.stress_usage_predictor.collect_pre_entities(
-                            text, input_ids, scores[0], offset_mapping, special_tokens_mask
-                        )
-                        grouped_entities = _accentizer.stress_usage_predictor.aggregate_words(
-                            pre_entities, "AVERAGE"
-                        )
-                        return grouped_entities
-
-                    _accentizer.stress_usage_predictor.predict_stress_usage = (
-                        predict_stress_usage_patched
-                    )
-
+                    # ruaccent 2.x wraps the legacy 1.x engine and already
+                    # handles token_type_ids itself; the 1.x monkeypatches
+                    # apply only to the old API object.
+                    if hasattr(_accentizer, "accent_model"):
+                        _patch_ruaccent_v1(_accentizer)
                 except ImportError:
+                    _accentizer = False
+                except Exception as exc:
+                    logger.warning(
+                        f"RUAccent недоступен — ударения не будут расставлены: {exc}"
+                    )
                     _accentizer = False
     return _accentizer
 

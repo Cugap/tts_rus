@@ -23,7 +23,10 @@ def test_engines_endpoint_lists_xtts(monkeypatch) -> None:
         response = client.get("/engines")
     assert response.status_code == 200
     engines = response.json()
-    assert list(engines) == ["xtts", "hf_vits_local", "qwen3tts", "edge", "sapi"]
+    assert list(engines) == [
+        "silero", "edge", "qwen3tts", "xtts", "hf_vits_local", "sapi",
+    ]
+    assert engines["silero"]["name"] == "Silero v5_6_ru"
     assert engines["xtts"]["name"] == "XTTS v2 (Клонирование голоса)"
     assert engines["qwen3tts"]["name"] == "Qwen3-TTS (voicy)"
     assert "hf_vits_local" in engines
@@ -42,6 +45,8 @@ def test_engines_endpoint_lists_xtts(monkeypatch) -> None:
     for engine_id, entry in engines.items():
         assert set(entry["capabilities"]) == expected_caps, engine_id
         assert entry["speakers"], engine_id
+    assert engines["silero"]["capabilities"]["max_chars"] == 700
+    assert len(engines["silero"]["speakers"]) == 5
     assert engines["xtts"]["capabilities"]["cloning"] is True
     assert engines["edge"]["capabilities"]["owns_retry"] is True
     assert isinstance(engines["xtts"]["deepspeed_available"], bool)

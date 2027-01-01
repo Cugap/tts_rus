@@ -15,6 +15,9 @@ class Settings(BaseSettings):
     # XTTS v2 character limit per utterance
     xtts_max_chars: int = 300
 
+    # Silero TTS Settings (локальная модель v5_6_ru.pt, 48 кГц)
+    silero_model_path: Path = base_dir / "models" / "v5_6_ru.pt"
+
     # MP3 Settings
     mp3_bitrate_kbps: int = 192       # Повышен с 128 для лучшего качества
     mp3_quality_normal: int = 2
