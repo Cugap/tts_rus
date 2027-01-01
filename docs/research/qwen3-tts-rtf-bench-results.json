@@ -1,0 +1,108 @@
+{
+  "date": "2027-01-01",
+  "issue": 5,
+  "hardware": {
+    "cpu": "AMD Ryzen AI MAX+ 395 w/ Radeon 8060S",
+    "cores_physical": 16,
+    "threads": 32,
+    "ram_gib": 107,
+    "nvidia_gpu": false,
+    "igpu": "AMD Radeon 8060S (Vulkan RADV STRIX_HALO)",
+    "kernel": "Linux 7.0.0-56-generic"
+  },
+  "runtime": {
+    "tool": "voicy v1.11.0 (olluorg/voicy, release voicy-linux-x64)",
+    "runtime": "llama.cpp + onnxruntime, Rust, no Python/torch",
+    "device_flag": "--cpu (FORCE_CPU)",
+    "engine": "qwen3-tts",
+    "model": "sknyazev/qwen3-tts-12hz-1.7b-ru-stress-gguf (Qwen3-TTS-12Hz-1.7B-Base + LoRA v3) (q5_k)",
+    "stress_marks": true,
+    "voice": "turgenev (118 wpm)",
+    "setup_download_gb": 4.5,
+    "setup_seconds": 1541,
+    "cache_size_gb": 4.7,
+    "first_warm_seconds": 13
+  },
+  "text": {
+    "file": "book_example/smoke_short.txt",
+    "chars": 6000,
+    "words": 832,
+    "chunk_size_limit": 2500,
+    "chunks_chars": [
+      1687,
+      2439,
+      1798
+    ]
+  },
+  "run_1_full": {
+    "note": "During this run the machine was under extraneous load: Steam/Wine game ~6 cores, flash_serve container 68 GB RSS, load average 26-38, memory pressure avg300 ~17%.",
+    "voice": "turgenev",
+    "chunks": 3,
+    "total_chars": 6000,
+    "total_audio_seconds": 397.0,
+    "total_audio_minutes": 6.62,
+    "total_gen_seconds": 871.8,
+    "rtf": 2.196,
+    "peak_rss_mib_sampled": 3195.7,
+    "per_chunk": [
+      {
+        "chunk": 1,
+        "chars": 1687,
+        "gen_seconds": 155.48,
+        "audio_seconds": 110.32,
+        "rtf": 1.409
+      },
+      {
+        "chunk": 2,
+        "chars": 2439,
+        "gen_seconds": 347.01,
+        "audio_seconds": 167.76,
+        "rtf": 2.069
+      },
+      {
+        "chunk": 3,
+        "chars": 1798,
+        "gen_seconds": 369.32,
+        "audio_seconds": 118.88,
+        "rtf": 3.107
+      }
+    ],
+    "book_projections_hours": {
+      "8h_audio": 17.6,
+      "10h_audio": 22.0,
+      "12h_audio": 26.4
+    },
+    "vmhwm_mib": 3195.7
+  },
+  "run_2_repeat_chunk_1": {
+    "note": "Memory pressure 0; game still using ~6 cores. Same text/voice as chunk 1 of run 1; audio duration differs because TTS sampling is stochastic without fixed seed.",
+    "voice": "turgenev",
+    "chunks": 1,
+    "total_chars": 1687,
+    "total_audio_seconds": 129.7,
+    "total_audio_minutes": 2.16,
+    "total_gen_seconds": 147.8,
+    "rtf": 1.139,
+    "peak_rss_mib_sampled": 3212.1,
+    "per_chunk": [
+      {
+        "chunk": 1,
+        "chars": 1687,
+        "gen_seconds": 147.76,
+        "audio_seconds": 129.68,
+        "rtf": 1.139
+      }
+    ],
+    "book_projections_hours": {
+      "8h_audio": 9.1,
+      "10h_audio": 11.4,
+      "12h_audio": 13.7
+    },
+    "vmhwm_mib": 3212.1
+  },
+  "verdict": "Qwen3-TTS on CPU (voicy GGUF q5_k) does not fit the 2-3 h/book budget on this machine: RTF 1.14 (repeat chunk, light contention) to 2.20 (full run, heavy contention) => 9-14 h to 18-26 h for 8-12 h of audio. Budget would require RTF <= 0.17-0.38.",
+  "side_observations": [
+    "voicy ggml_vulkan detects AMD Radeon 8060S iGPU (RADV STRIX_HALO, unified memory); --cpu forced CPU backend.",
+    "One RUAccent stress-marking call failed on chunk 2: ONNX Runtime error 'BroadcastIterator ... 512 by 588' (phrase >512 tokens) — that phrase was left without stress marks."
+  ]
+}
