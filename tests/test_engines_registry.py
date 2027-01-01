@@ -20,12 +20,14 @@ from app.engines import (
 from app.engines import edge as edge_mod
 from app.engines import hf_vits as hf_vits_mod
 from app.engines import sapi as sapi_mod
+from app.engines import silero as silero_mod
 from app.engines import xtts as xtts_mod
 
 _ENGINE_MODULES = {
+    "silero": (silero_mod, "SileroEngine"),
+    "edge": (edge_mod, "EdgeEngine"),
     "xtts": (xtts_mod, "XTTSEngine"),
     "hf_vits_local": (hf_vits_mod, "HFVitsEngine"),
-    "edge": (edge_mod, "EdgeEngine"),
     "sapi": (sapi_mod, "SAPIEngine"),
 }
 
@@ -103,12 +105,12 @@ def test_voice_and_engine_unavailable() -> None:
 # ── /engines payload built from registry ─────────────────────────────────────
 
 
-def test_list_engines_returns_legacy_engines_with_capabilities_and_speakers(monkeypatch) -> None:
+def test_list_engines_returns_registered_engines_with_capabilities_and_speakers(monkeypatch) -> None:
     monkeypatch.setattr(edge_mod, "edge_available_voices", lambda: [])
 
     engines = list_engines()
 
-    assert list(engines) == ["xtts", "hf_vits_local", "edge", "sapi"]
+    assert list(engines) == ["silero", "edge", "xtts", "hf_vits_local", "sapi"]
     for engine_id, entry in engines.items():
         assert isinstance(entry["name"], str) and entry["name"]
         assert set(entry["capabilities"]) == _CAPABILITY_FIELDS
@@ -117,14 +119,19 @@ def test_list_engines_returns_legacy_engines_with_capabilities_and_speakers(monk
             assert set(speaker) == {"id", "name"}
             assert isinstance(speaker["id"], str) and isinstance(speaker["name"], str)
 
+    assert engines["silero"]["name"] == "Silero v5_6_ru"
     assert engines["xtts"]["name"] == "XTTS v2 (Клонирование голоса)"
     assert engines["hf_vits_local"]["name"] == "VITS (Локальная модель)"
     assert engines["edge"]["name"] == "Edge TTS (Microsoft Neural)"
     assert engines["sapi"]["name"] == "Windows SAPI"
 
+    assert [s["id"] for s in engines["silero"]["speakers"]] == [
+        "aidar", "baya", "kseniya", "eugene", "xenia",
+    ]
+
     # deepspeed_available remains only in the xtts entry until legacy removal.
     assert isinstance(engines["xtts"]["deepspeed_available"], bool)
-    for engine_id in ("hf_vits_local", "edge", "sapi"):
+    for engine_id in ("silero", "hf_vits_local", "edge", "sapi"):
         assert "deepspeed_available" not in engines[engine_id]
 
     assert engines["hf_vits_local"]["speakers"] == [
@@ -140,6 +147,16 @@ def test_list_engines_capabilities_match_spec(monkeypatch) -> None:
     monkeypatch.setattr(edge_mod, "edge_available_voices", lambda: [])
     caps = {engine_id: entry["capabilities"] for engine_id, entry in list_engines().items()}
 
+    assert caps["silero"] == {
+        "max_chars": 700,
+        "streaming": False,
+        "stress_marks": "input",
+        "cloning": False,
+        "needs_gpu": False,
+        "supports_gpu": True,
+        "license": "CC BY-NC-SA 4.0",
+        "owns_retry": False,
+    }
     assert caps["xtts"] == {
         "max_chars": 300,
         "streaming": False,
@@ -212,17 +229,20 @@ def test_create_explicitly_unavailable_engine_raises(monkeypatch) -> None:
 # ── resolve_auto() ──────────────────────────────────────────────────────────
 
 
-def test_resolve_auto_prefers_xtts_then_vits_then_edge_then_sapi(monkeypatch) -> None:
+def test_resolve_auto_prefers_silero_then_edge_then_legacy(monkeypatch) -> None:
     request = EngineRequest(use_gpu=False)
 
-    _patch_engines(monkeypatch, {"xtts", "hf_vits_local", "edge", "sapi"})
+    _patch_engines(monkeypatch, {"silero", "edge", "xtts", "hf_vits_local", "sapi"})
+    assert resolve_auto(request).id == "silero"
+
+    _patch_engines(monkeypatch, {"edge", "xtts", "hf_vits_local", "sapi"})
+    assert resolve_auto(request).id == "edge"
+
+    _patch_engines(monkeypatch, {"xtts", "hf_vits_local", "sapi"})
     assert resolve_auto(request).id == "xtts"
 
-    _patch_engines(monkeypatch, {"hf_vits_local", "edge", "sapi"})
+    _patch_engines(monkeypatch, {"hf_vits_local", "sapi"})
     assert resolve_auto(request).id == "hf_vits_local"
-
-    _patch_engines(monkeypatch, {"edge", "sapi"})
-    assert resolve_auto(request).id == "edge"
 
     _patch_engines(monkeypatch, {"sapi"})
     assert resolve_auto(request).id == "sapi"
@@ -231,8 +251,8 @@ def test_resolve_auto_prefers_xtts_then_vits_then_edge_then_sapi(monkeypatch) ->
 def test_resolve_auto_falls_through_when_factory_fails(monkeypatch) -> None:
     _patch_engines(
         monkeypatch,
-        {"xtts", "edge"},
-        failing={"xtts"},
+        {"silero", "edge"},
+        failing={"silero"},
     )
     engine = resolve_auto(EngineRequest(use_gpu=False))
     assert engine.id == "edge"

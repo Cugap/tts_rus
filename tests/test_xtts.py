@@ -21,6 +21,7 @@ import pytest
 from app.engines import EngineRequest
 from app.engines import hf_vits as hf_vits_mod
 from app.engines import registry
+from app.engines import silero as silero_mod
 from app.engines import xtts as xtts_mod
 from app.engines.xtts import (
     XTTS_DEFAULT_SPEAKER,
@@ -333,6 +334,7 @@ class TestXTTSEngineRouting:
         monkeypatch.setattr(xtts_mod, "XTTS_MODEL_DIR", Path("/nonexistent/xtts"))
         assert xtts_mod.available() is False
         # Make the selection deterministic regardless of the host machine.
+        monkeypatch.setattr(silero_mod, "available", lambda: False)
         monkeypatch.setattr(hf_vits_mod, "available", lambda: False)
         monkeypatch.setattr("app.engines.edge.available", lambda: True)
         engine = registry.resolve_auto(EngineRequest(voice="default", use_gpu=False))

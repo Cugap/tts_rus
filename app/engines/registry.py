@@ -1,8 +1,10 @@
 """Explicit ordered registry of TTS engines.
 
 The registry is a plain ordered list of entries (no decorators, no
-auto-import). Order of ``_ENTRIES`` is the legacy ``auto`` preference order:
-xtts → hf_vits_local → edge → sapi.
+auto-import). Order of ``_ENTRIES`` among entries with ``auto=True`` is the
+``auto`` preference order: silero → edge → legacy (xtts, hf_vits_local, sapi).
+Entries with ``auto=False`` (e.g. the optional qwen3tts engine) are listed by
+``GET /engines`` but never chosen by ``auto``.
 """
 from __future__ import annotations
 
@@ -12,7 +14,7 @@ from typing import Any
 
 from loguru import logger
 
-from app.engines import edge, hf_vits, sapi, xtts
+from app.engines import edge, hf_vits, sapi, silero, xtts
 from app.engines.base import Engine, EngineCapabilities, EngineRequest, Voice
 
 
@@ -33,10 +35,27 @@ class EngineEntry:
     voices: Callable[[], list[Voice]]
     available: Callable[[], bool] = _always_available
     extra: Callable[[], dict[str, Any]] = _no_extra
+    auto: bool = True
 
 
 # Explicit ordered list — id → factory + metadata.
 _ENTRIES: tuple[EngineEntry, ...] = (
+    EngineEntry(
+        id=silero.ID,
+        name=silero.NAME,
+        capabilities=silero.CAPABILITIES,
+        factory=lambda request: silero.SileroEngine(request),
+        voices=lambda: silero.voices(),
+        available=lambda: silero.available(),
+    ),
+    EngineEntry(
+        id=edge.ID,
+        name=edge.NAME,
+        capabilities=edge.CAPABILITIES,
+        factory=lambda request: edge.EdgeEngine(request),
+        voices=lambda: edge.voices(),
+        available=lambda: edge.available(),
+    ),
     EngineEntry(
         id=xtts.ID,
         name=xtts.NAME,
@@ -53,14 +72,6 @@ _ENTRIES: tuple[EngineEntry, ...] = (
         factory=lambda request: hf_vits.HFVitsEngine(request),
         voices=lambda: hf_vits.voices(),
         available=lambda: hf_vits.available(),
-    ),
-    EngineEntry(
-        id=edge.ID,
-        name=edge.NAME,
-        capabilities=edge.CAPABILITIES,
-        factory=lambda request: edge.EdgeEngine(request),
-        voices=lambda: edge.voices(),
-        available=lambda: edge.available(),
     ),
     EngineEntry(
         id=sapi.ID,
@@ -121,6 +132,8 @@ def resolve_auto(request: EngineRequest) -> Engine:
     loading fails), log a warning and try the next candidate.
     """
     for entry in _ENTRIES:
+        if not entry.auto:
+            continue
         if not entry.available():
             continue
         try:

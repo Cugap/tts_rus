@@ -16,6 +16,8 @@
   - Расширенные паузы между предложениями (двойные пробелы после `.`, `!`, `?`) для VITS и XTTS.
   - Интеллектуальное разбиение на предложения (`razdel`) и чанки для стабильной работы нейросетей.
 - **Поддержка TTS-движков**:
+  - **Silero v5_6_ru** (основной локальный движок): 5 голосов, 48 кГц, ударения через `ruaccent`,
+    опциональный GPU через torch CUDA; требует `torch` и модель `models/v5_6_ru.pt`.
   - **Edge TTS**: Облачный синтез речи Microsoft Neural — наилучшее качество произношения,
     не требует GPU и локальных моделей (только `pip install edge-tts`).
     Поддерживает мужские и женские голоса: Дмитрий и Светлана
@@ -40,7 +42,10 @@
 Рекомендуется использовать Python 3.11 или 3.12 (для совместимости со всеми нейросетевыми библиотеками).
 
 ```bash
-# Базовые зависимости (API, обработка текста, MP3-энкодер)
+# Лёгкое CPU-колесо torch (иначе pip поставит тяжёлые CUDA-пакеты с PyPI)
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+
+# Базовые зависимости (API, обработка текста, MP3-энкодер, torch>=2.0, numpy)
 pip install -r requirements.txt
 
 # Опционально: зависимости для локального GPU-синтеза (VITS)
@@ -77,7 +82,36 @@ python scripts/prepare_speaker.py input.mp3 -o speakers/my_voice.wav
 
 Рекомендации: 6–20 секунд чистой речи без фонового шума, однородный уровень громкости.
 
-### 4. Настройка Edge TTS (рекомендуется для начала)
+### 4. Настройка Silero v5_6_ru (основной локальный движок)
+
+Silero v5_6_ru — основной локальный движок TTS: 48 кГц, 5 голосов, без клонирования
+(лицензия CC BY-NC-SA 4.0 — некоммерческое использование). Если `torch` или файл
+модели отсутствуют, движок не выбирается в режиме `auto` (используется Edge TTS),
+но остаётся в списке `/engines`.
+
+```bash
+# Лёгкое CPU-колесо torch
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+
+# Остальные зависимости (включая torch>=2.0 и numpy)
+pip install -r requirements.txt
+
+# Официальная модель Silero v5_6_ru (147 МБ)
+mkdir -p models
+curl -L -o models/v5_6_ru.pt https://models.silero.ai/models/tts/ru/v5_6_ru.pt
+```
+
+Путь к модели переопределяется переменной `SILERO_MODEL_PATH` или настройкой
+`silero_model_path` в `app/config.py`.
+
+- **Голоса**: `aidar` (по умолчанию), `baya`, `kseniya` (предпочтительные),
+  `eugene`, `xenia`.
+- **Ударения**: `ruaccent` расставляет ударения и омографы, движок передаёт их
+  Silero в формате `+` перед ударной гласной (`з+амок`, `зам+ок`).
+- **Возможности**: чанки до 700 знаков, WAV-постобработка (trim/normalize) → MP3,
+  GPU через torch CUDA при `use_gpu=true` и доступной CUDA (иначе CPU).
+
+### 5. Настройка Edge TTS (рекомендуется для начала)
 
 Edge TTS использует облачные голоса Microsoft Neural — это самый простой способ
 получить качественную русскую озвучку **без GPU и скачивания моделей**.
@@ -104,7 +138,7 @@ pip install edge-tts
 - Между запросами выдерживается пауза (по умолчанию 10 секунд) для избежания rate limiting.
 - Рекомендуется использовать `ru-RU-DmitryNeural` как наиболее стабильный голос.
 
-### 5. Запуск приложения
+### 6. Запуск приложения
 
 ```bash
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
@@ -128,7 +162,7 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 | Метод | Путь | Описание |
 |---|---|---|
 | `GET` | `/` | Web-интерфейс |
-| `GET` | `/engines` | Список доступных TTS-движков: **Edge TTS**, **XTTS v2**, **VITS**, **SAPI** |
+| `GET` | `/engines` | Список доступных TTS-движков: **Silero v5_6_ru**, **Edge TTS**, **XTTS v2**, **VITS**, **SAPI** |
 | `POST` | `/books/validate` | **Валидация FB2** — проверяет файл перед озвучкой без создания задачи |
 | `POST` | `/jobs` | Создать задачу на озвучку (принимает `.txt` и `.fb2`) |
 | `GET` | `/jobs` | Список всех задач |
@@ -174,6 +208,9 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 - `xtts_temperature`, `xtts_top_k`, `xtts_top_p`, `xtts_repetition_penalty` — параметры генерации.
 - `use_deepspeed` — 2-4x ускорение инференса на NVIDIA GPU.
 - `low_vram` — режим с моделью на CPU и перемещением на GPU только для инференса.
+
+**Настройки Silero:**
+- `silero_model_path` — путь к модели `v5_6_ru.pt` (по умолчанию: `models/v5_6_ru.pt`, env `SILERO_MODEL_PATH`).
 
 **Настройки Edge TTS:**
 - `edge_voice` — голос по умолчанию (по умолчанию: `ru-RU-DmitryNeural`).
