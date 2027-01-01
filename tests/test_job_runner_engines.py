@@ -92,8 +92,6 @@ def test_runner_passes_raw_chunks_and_writes_mp3_via_tmp_path(tmp_path: Path, mo
         voice="ru-RU-DmitryNeural",
         speed=1.25,
         use_gpu=False,
-        use_deepspeed=True,
-        low_vram=True,
     )
     payload = JobPayload(
         job_id=job_id,
@@ -104,8 +102,6 @@ def test_runner_passes_raw_chunks_and_writes_mp3_via_tmp_path(tmp_path: Path, mo
         speed=1.25,
         use_gpu=False,
         concat=False,
-        use_deepspeed=True,
-        low_vram=True,
     )
 
     runner = job_runner.JobRunner()
@@ -120,12 +116,12 @@ def test_runner_passes_raw_chunks_and_writes_mp3_via_tmp_path(tmp_path: Path, mo
     assert engine.request.voice == "ru-RU-DmitryNeural"
     assert engine.request.speed == 1.25
     assert engine.request.use_gpu is False
-    assert engine.request.options == {"use_deepspeed": True, "low_vram": True}
+    assert engine.request.options == {}
 
     received_texts = [text for text, _ in engine.calls]
     assert received_texts
     assert all(len(text) <= 30 for text in received_texts)
-    # Raw chunks: numbers/punctuation/pause hack are NOT applied by the runner.
+    # Raw chunks: numbers/punctuation/stress marks are NOT applied by the runner.
     assert any("123" in text for text in received_texts)
     assert not any("сто двадцать три" in text for text in received_texts)
     assert any("—" in text for text in received_texts)

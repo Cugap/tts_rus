@@ -42,7 +42,6 @@ class JobRunner:
     def submit(
         self, source_path: Path, engine: str, voice: str, speed: float,
         use_gpu: bool, concat: bool = True,
-        use_deepspeed: bool = False, low_vram: bool = False,
     ) -> str:
         job_id = str(uuid.uuid4())
         output_dir = self._allocate_output_dir(source_path.stem)
@@ -55,8 +54,6 @@ class JobRunner:
             speed=speed,
             use_gpu=use_gpu,
             concat=concat,
-            use_deepspeed=use_deepspeed,
-            low_vram=low_vram,
         )
 
         payload = JobPayload(
@@ -68,8 +65,6 @@ class JobRunner:
             speed=speed,
             use_gpu=use_gpu,
             concat=concat,
-            use_deepspeed=use_deepspeed,
-            low_vram=low_vram,
         )
         self._queue.put(payload)
         logger.info(f"Job {job_id} submitted and added to queue.")
@@ -118,8 +113,6 @@ class JobRunner:
         speed = job.get("speed", 1.0)
         use_gpu = bool(job.get("use_gpu", True))
         concat = bool(job.get("concat", True))
-        use_deepspeed = bool(job.get("use_deepspeed", False))
-        low_vram = bool(job.get("low_vram", False))
 
         payload = JobPayload(
             job_id=job_id,
@@ -130,8 +123,6 @@ class JobRunner:
             speed=speed,
             use_gpu=use_gpu,
             concat=concat,
-            use_deepspeed=use_deepspeed,
-            low_vram=low_vram,
         )
         self._queue.put(payload)
         logger.info(f"Job {job_id} re-queued for resume "
@@ -247,8 +238,6 @@ class JobRunner:
         voice = payload.voice
         speed = payload.speed
         use_gpu = payload.use_gpu
-        use_deepspeed = payload.use_deepspeed
-        low_vram = payload.low_vram
 
         # ── Load existing state for resume ────────────────────────────────
         existing_job = get_job(job_id)
@@ -283,7 +272,6 @@ class JobRunner:
             voice=voice,
             speed=speed,
             use_gpu=use_gpu,
-            options={"use_deepspeed": use_deepspeed, "low_vram": low_vram},
         )
         if engine_name == "auto":
             engine = resolve_auto(request)
@@ -292,8 +280,8 @@ class JobRunner:
         engine_id = getattr(engine, "id", "unknown")
 
         # Chunk size comes from the engine's declared capabilities. The text
-        # is passed raw: normalization (numbers/punctuation, stress marks,
-        # pause hack) happens inside each engine adapter.
+        # is passed raw: normalization (numbers/punctuation, stress marks)
+        # happens inside each engine adapter.
         chunk_size = engine.capabilities.max_chars
 
         # Plan: list of (chapter_num, part_num, sub_part_num, raw_text)

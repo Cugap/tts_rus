@@ -7,14 +7,6 @@ class Settings(BaseSettings):
     output_dir: Path = base_dir / "output"
     db_path: Path = base_dir / "jobs.db"
 
-    # TTS Settings
-    max_chars_per_chunk: int = 300    # XTTS: ~175/402 токенов — запас от деградации
-    min_chars_per_chunk: int = 100
-    memory_reduction_factor: float = 0.7
-
-    # XTTS v2 character limit per utterance
-    xtts_max_chars: int = 300
-
     # Silero TTS Settings (локальная модель v5_6_ru.pt, 48 кГц)
     silero_model_path: Path = base_dir / "models" / "v5_6_ru.pt"
 
@@ -23,18 +15,6 @@ class Settings(BaseSettings):
     mp3_quality_normal: int = 2
     mp3_use_vbr: bool = True          # Использовать VBR вместо CBR
     mp3_vbr_quality: float = 2.0      # VBR quality (0=лучшее, 9=худшее)
-
-    # XTTS v2 generation parameters (для стабильности и качества)
-    xtts_temperature: float = 0.65       # Ниже дефолта — стабильнее, меньше повторов
-    xtts_top_k: int = 30                 # Уже диапазон — меньше вариативности
-    xtts_top_p: float = 0.80             # Чуть строже nucleus sampling
-    xtts_repetition_penalty: float = 20.0  # Агрессивная защита от зацикливания
-
-    # DeepSpeed — 2-4x ускорение XTTS на NVIDIA GPU
-    use_deepspeed: bool = False
-
-    # Low VRAM — модель на CPU, перемещается на GPU только для инференса
-    low_vram: bool = False
 
     # Qwen3-TTS via voicy (external OpenAI-compatible HTTP service)
     voicy_url: str = "http://127.0.0.1:8080"  # env VOICY_URL

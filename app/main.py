@@ -127,8 +127,6 @@ async def create_job(
     speed: float = Form(default=1.0),
     use_gpu: bool = Form(default=True),
     concat: bool = Form(default=True),
-    use_deepspeed: bool = Form(default=False),
-    low_vram: bool = Form(default=False),
 ) -> dict:
     if not file.filename:
         raise HTTPException(status_code=400, detail="Filename is required.")
@@ -155,7 +153,6 @@ async def create_job(
     job_id = runner.submit(
         source_path=upload_path, engine=engine, voice=speaker, speed=speed,
         use_gpu=use_gpu, concat=concat,
-        use_deepspeed=use_deepspeed, low_vram=low_vram,
     )
     return {"job_id": job_id}
 
