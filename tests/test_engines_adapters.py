@@ -50,7 +50,7 @@ def edge_state(monkeypatch):
     return edge_mod
 
 
-def test_edge_synthesize_normalizes_text_and_writes_mp3(tmp_path: Path, monkeypatch, edge_state) -> None:
+def _install_fake_communicate(monkeypatch) -> list[tuple[str, str]]:
     import edge_tts
 
     sent: list[tuple[str, str]] = []
@@ -65,6 +65,11 @@ def test_edge_synthesize_normalizes_text_and_writes_mp3(tmp_path: Path, monkeypa
             Path(path).write_bytes(b"\xff\xf3FAKE_EDGE_MP3")
 
     monkeypatch.setattr(edge_tts, "Communicate", FakeCommunicate)
+    return sent
+
+
+def test_edge_synthesize_normalizes_text_and_writes_mp3(tmp_path: Path, monkeypatch, edge_state) -> None:
+    sent = _install_fake_communicate(monkeypatch)
     engine = edge_mod.EdgeEngine(
         EngineRequest(voice="ru-RU-DmitryNeural", speed=1.0, use_gpu=False)
     )
@@ -75,6 +80,40 @@ def test_edge_synthesize_normalizes_text_and_writes_mp3(tmp_path: Path, monkeypa
     assert engine.id == "edge"
     assert sent == [("Привет. Мир — сто двадцать три.", "ru-RU-DmitryNeural")]
     assert out_path.read_bytes() == b"\xff\xf3FAKE_EDGE_MP3"
+
+
+@pytest.mark.parametrize("voice", ["", "0", " 0 ", "default", None])
+def test_edge_default_voice_aliases_use_settings_edge_voice(
+    voice: str | None, tmp_path: Path, monkeypatch, edge_state
+) -> None:
+    """The job form defaults speaker to "0"; edge must treat it as its default voice."""
+    sent = _install_fake_communicate(monkeypatch)
+    monkeypatch.setattr(edge_mod.settings, "edge_voice", "ru-RU-SvetlanaNeural")
+
+    engine = edge_mod.EdgeEngine(
+        EngineRequest(voice=voice, speed=1.0, use_gpu=False)  # type: ignore[arg-type]
+    )
+    out_path = tmp_path / "out.mp3"
+
+    engine.synthesize("Привет.", out_path)
+
+    assert sent == [("Привет.", "ru-RU-SvetlanaNeural")]
+    assert out_path.read_bytes() == b"\xff\xf3FAKE_EDGE_MP3"
+
+
+def test_edge_explicit_voice_overrides_settings_default(
+    tmp_path: Path, monkeypatch, edge_state
+) -> None:
+    sent = _install_fake_communicate(monkeypatch)
+    monkeypatch.setattr(edge_mod.settings, "edge_voice", "ru-RU-SvetlanaNeural")
+
+    engine = edge_mod.EdgeEngine(
+        EngineRequest(voice="ru-RU-DmitryNeural", speed=1.0, use_gpu=False)
+    )
+
+    engine.synthesize("Привет.", tmp_path / "out.mp3")
+
+    assert sent == [("Привет.", "ru-RU-DmitryNeural")]
 
 
 def test_edge_open_circuit_raises_engine_unavailable(tmp_path: Path, monkeypatch, edge_state) -> None:

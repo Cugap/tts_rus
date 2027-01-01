@@ -44,6 +44,20 @@ _FALLBACK_VOICES: tuple[str, ...] = (
     "ru-RU-SvetlanaNeural",
 )
 
+# Request/UI default speaker values (the job form defaults to "0").
+DEFAULT_VOICE_ALIASES = frozenset({"", "default", "0"})
+
+
+def resolve_voice(voice: str | None) -> str:
+    """Map request/UI default values to ``settings.edge_voice``.
+
+    Empty value, ``default``, ``None`` and the UI's auto value ``0`` mean
+    "engine default voice"; explicit voice ids pass through unchanged.
+    """
+    if voice is None or voice.strip().lower() in DEFAULT_VOICE_ALIASES:
+        return settings.edge_voice
+    return voice.strip()
+
 
 def edge_ru_voices(voices: list[str]) -> list[str]:
     """Filter a voice list down to Russian (ru-) voices."""
@@ -425,7 +439,7 @@ class EdgeEngine:
             WebSocketError,
         )
 
-        primary_voice = self.voice if self.voice != "default" else settings.edge_voice
+        primary_voice = resolve_voice(self.voice)
 
         # Validate the requested voice against the service list. Microsoft
         # retires voices (ru-RU-DariyaNeural is gone as of 2026-12); a

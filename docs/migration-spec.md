@@ -341,6 +341,14 @@ RAM, без NVIDIA GPU. Бюджет «2–3 ч на книгу» формаль
   `research/qwen3-tts-cpu`, `research/silero-v5`, `task/qwen3-tts-rtf-bench`,
   `prototype/ab-listening`, `arch/engine-layer`, `arch/python-refactor`,
   `arch/engine-set`, `plan/deletion-checklist`, `spec/migration`.
+- Исторические документы карты (`docs/research/*`, `docs/adr/*`,
+  `docs/migration-spec.md`) упоминают удалённые движки (XTTS, HF VITS, SAPI) и
+  их настройки по построению — как обоснование решений и историю удаления.
+  Критерий поиска §8 относится к коду, тестам, конфигурации, скриптам и
+  README.
+- Обработчики SIGTERM/SIGINT в `app.main` перехватывают сигналы uvicorn и
+  запрашивают graceful shutdown `JobRunner`, но не останавливают сам процесс
+  сервера (обнаружено при приёмке; поведение до миграции, вне её объёма).
 
 ## 10. Первоисточники решений
 

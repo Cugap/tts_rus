@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app import job_runner, main, text_processing
@@ -318,6 +319,78 @@ def test_runner_single_attempt_for_engine_owning_retry(tmp_path: Path, monkeypat
     assert data["status"] == JobStatus.FAILED.value
     assert data["error"] == "edge boom"
     assert FailingEngine.calls == 1
+
+
+@pytest.mark.parametrize("engine", ["edge", "auto"])
+def test_api_job_with_default_speaker_uses_edge_default_voice(
+    engine: str, tmp_path: Path, monkeypatch
+) -> None:
+    """POST /jobs with the form default speaker "0" must synthesize via edge.
+
+    With Silero unavailable, auto resolves to edge; both engine=edge and
+    engine=auto must treat the default speaker value as settings.edge_voice.
+    """
+    import edge_tts
+
+    from app.engines import edge as edge_mod
+    from app.engines import silero as silero_mod
+
+    _setup_settings(tmp_path, monkeypatch)
+    monkeypatch.setattr(silero_mod, "available", lambda: False)
+    monkeypatch.setattr(edge_mod, "available", lambda: True)
+    monkeypatch.setattr(
+        edge_mod,
+        "edge_available_voices",
+        lambda: ["ru-RU-DmitryNeural", "ru-RU-SvetlanaNeural"],
+    )
+    monkeypatch.setattr(edge_mod, "_BLACKLISTED_VOICES", {})
+    monkeypatch.setattr(edge_mod, "_VOICE_NAR_STREAK", {})
+    monkeypatch.setattr(edge_mod, "_VOICE_LIST_FAILED_AT", 0.0)
+    monkeypatch.setattr(
+        edge_mod,
+        "_CIRCUIT_BREAKER",
+        edge_mod.CircuitBreaker(failure_threshold=4, recovery_timeout=120.0, window=300.0),
+    )
+    monkeypatch.setattr(edge_mod.settings, "edge_request_delay_ms", 0)
+    monkeypatch.setattr(edge_mod.settings, "audio_validate_duration", False)
+    monkeypatch.setattr(edge_mod.settings, "edge_voice", "ru-RU-DmitryNeural")
+
+    sent: list[tuple[str, str]] = []
+
+    class FakeCommunicate:
+        def __init__(self, text: str, voice: str) -> None:
+            self.text = text
+            self.voice = voice
+
+        async def save(self, path: str) -> None:
+            sent.append((self.text, self.voice))
+            Path(path).write_bytes(b"\xff\xf3FAKE_EDGE_MP3")
+
+    monkeypatch.setattr(edge_tts, "Communicate", FakeCommunicate)
+    monkeypatch.setattr(main, "runner", job_runner.JobRunner())
+
+    with TestClient(main.app) as client:
+        response = client.post(
+            "/jobs",
+            files={
+                "file": (
+                    "book.txt",
+                    "Глава 1\nТестовый текст главы.\n".encode("utf-8"),
+                    "text/plain",
+                )
+            },
+            # speaker is omitted on purpose: the form default is "0".
+            data={"engine": engine, "speed": "1.0", "use_gpu": "false", "concat": "false"},
+        )
+        assert response.status_code == 200
+        job_id = response.json()["job_id"]
+        main.runner._queue.join()
+        data = client.get(f"/jobs/{job_id}").json()
+
+    assert data["status"] == JobStatus.DONE.value
+    assert data["meta"]["engine"] == "edge"
+    assert sent, "edge synthesis was not attempted"
+    assert all(voice == "ru-RU-DmitryNeural" for _, voice in sent)
 
 
 def test_runner_engine_unavailable_pauses_job_without_retry(tmp_path: Path, monkeypatch) -> None:

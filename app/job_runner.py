@@ -54,6 +54,9 @@ class JobRunner:
             speed=speed,
             use_gpu=use_gpu,
             concat=concat,
+            # Persist the requested engine so resume_job can restore it even
+            # when the job paused before the first chunk (no manifest yet).
+            meta={"engine": engine},
         )
 
         payload = JobPayload(
