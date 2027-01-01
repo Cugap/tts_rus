@@ -6,18 +6,26 @@ from fastapi.testclient import TestClient
 
 from app import main
 from app.engines import edge as edge_mod
+from app.engines import qwen3tts as qwen_mod
 
 
 def test_engines_endpoint_lists_xtts(monkeypatch) -> None:
-    # Avoid a live voice-list fetch in tests; fall back to the static list.
+    # Avoid live voice-list fetches in tests; fall back to static lists.
     monkeypatch.setattr(edge_mod, "edge_available_voices", lambda: [])
+    monkeypatch.setattr(
+        qwen_mod, "urlopen",
+        lambda *args, **kwargs: (_ for _ in ()).throw(OSError("voicy offline")),
+    )
+    monkeypatch.setattr(qwen_mod, "_VOICES_CACHE", None)
+    monkeypatch.setattr(qwen_mod, "_VOICES_FAILED_AT", None)
 
     with TestClient(main.app) as client:
         response = client.get("/engines")
     assert response.status_code == 200
     engines = response.json()
-    assert list(engines) == ["xtts", "hf_vits_local", "edge", "sapi"]
+    assert list(engines) == ["xtts", "hf_vits_local", "qwen3tts", "edge", "sapi"]
     assert engines["xtts"]["name"] == "XTTS v2 (Клонирование голоса)"
+    assert engines["qwen3tts"]["name"] == "Qwen3-TTS (voicy)"
     assert "hf_vits_local" in engines
     assert "sapi" in engines
 
