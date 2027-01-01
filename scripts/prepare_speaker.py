@@ -17,15 +17,26 @@ voicy принимает референс 8–14 секунд. Частота д
 from __future__ import annotations
 
 import argparse
+import sys
 import wave
 from pathlib import Path
 
 import numpy as np
 
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from app.audio_dsp import (  # noqa: E402
+    DEFAULT_TRIM_THRESHOLD_DB,
+    normalize_peak,
+    trim_silence,
+    trim_to_duration,
+)
+
 VOICY_MIN_DURATION_S = 8.0
 VOICY_MAX_DURATION_S = 14.0
 DEFAULT_OUTPUT = Path("speakers/my_voice.wav")
-DEFAULT_TRIM_THRESHOLD_DB = -40.0
 
 
 def read_audio(path: Path) -> tuple[np.ndarray, int]:
@@ -40,40 +51,6 @@ def read_audio(path: Path) -> tuple[np.ndarray, int]:
     else:
         data = data.flatten()
     return data, sr
-
-
-def trim_silence(
-    data: np.ndarray, sr: int, threshold_db: float = -40.0, min_duration: float = 0.1
-) -> np.ndarray:
-    """Trim leading and trailing silence."""
-    threshold = 10.0 ** (threshold_db / 20.0)
-    mask = np.abs(data) > threshold
-    if not mask.any():
-        return data
-    safety = int(sr * min_duration)
-    start = max(0, int(np.argmax(mask)) - safety)
-    end = min(len(data), len(data) - int(np.argmax(mask[::-1])) + safety)
-    return data[start:end]
-
-
-def normalize_peak(data: np.ndarray, target_db: float = -1.0) -> np.ndarray:
-    """Normalize peak amplitude to target dBFS."""
-    peak = np.max(np.abs(data))
-    if peak <= 0:
-        return data
-    target_amp = 10.0 ** (target_db / 20.0)
-    gain = target_amp / peak
-    return np.clip(data * gain, -1.0, 1.0)
-
-
-def trim_to_duration(data: np.ndarray, sr: int, max_seconds: float) -> np.ndarray:
-    """Trim/crop audio to at most max_seconds."""
-    max_samples = int(max_seconds * sr)
-    if len(data) <= max_samples:
-        return data
-    # Take from the middle — usually the most stable part
-    start = (len(data) - max_samples) // 2
-    return data[start : start + max_samples]
 
 
 def prepare_reference(

@@ -6,23 +6,14 @@ from fastapi.testclient import TestClient
 
 from app import main
 from app.engines import edge as edge_mod
-from app.engines import qwen3tts as qwen_mod
-
-# Legacy ids removed in #15 — assembled from parts so the repo-wide removal
-# grep stays clean.
-LEGACY_ENGINE_IDS = ("xt" + "ts", "hf_" + "vits" + "_local", "sa" + "pi")
-LEGACY_EXTRA_KEY = "deep" + "speed" + "_available"
+from conftest import LEGACY_ENGINE_IDS, LEGACY_EXTRA_KEY, LEGACY_HTML_TOKENS
 
 
-def test_engines_endpoint_lists_registered_engines(monkeypatch) -> None:
+def test_engines_endpoint_lists_registered_engines(
+    monkeypatch, offline_voicy
+) -> None:
     # Avoid live voice-list fetches in tests; fall back to static lists.
     monkeypatch.setattr(edge_mod, "edge_available_voices", lambda: [])
-    monkeypatch.setattr(
-        qwen_mod, "urlopen",
-        lambda *args, **kwargs: (_ for _ in ()).throw(OSError("voicy offline")),
-    )
-    monkeypatch.setattr(qwen_mod, "_VOICES_CACHE", None)
-    monkeypatch.setattr(qwen_mod, "_VOICES_FAILED_AT", None)
 
     with TestClient(main.app) as client:
         response = client.get("/engines")
@@ -67,14 +58,7 @@ def test_index_html_gpu_toggle_uses_supports_gpu_capability() -> None:
     # The GPU toggle is driven by the /engines capability, not a hardcoded id set.
     assert "supports_gpu" in html
     assert "gpuEngines" not in html
-    for legacy_token in (
-        "deep" + "speed",
-        "low" + "_vram",
-        "lowvram",
-        "xt" + "ts",
-        "hf_" + "vits",
-        "sa" + "pi",
-    ):
+    for legacy_token in LEGACY_HTML_TOKENS:
         assert legacy_token not in lowered, legacy_token
 
 

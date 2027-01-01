@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import http.client
 import json
-import time
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -28,10 +27,16 @@ from app.engines.base import (
     EngineRequest,
     EngineUnavailable,
     Voice,
+    is_default_voice,
 )
+from app.engines.voice_cache import VoiceListCache
 
 ID = "qwen3tts"
 NAME = "Qwen3-TTS (voicy)"
+# Capability ``stress_marks="input"`` means the engine accepts explicit stress
+# marks on input: voicy/RUAccent understands U+0301 (spec §2.2). The adapter
+# itself sends plain text because voicy auto-applies RUAccent and also accepts
+# explicit marks (spec §2.4).
 CAPABILITIES = EngineCapabilities(
     max_chars=2500,
     streaming=False,
@@ -47,13 +52,6 @@ VOICY_MODEL = "tts-1"
 DEFAULT_VOICE = "turgenev"
 # Built-in voicy voices; also the static fallback when the service is down.
 BUILTIN_VOICE_IDS: tuple[str, ...] = ("turgenev", "dostoevsky")
-DEFAULT_VOICE_ALIASES = frozenset({"", "default", "0"})
-
-# Service voice-list cache (process-wide): a short-lived live list plus a
-# cool-down after failures, so GET /engines never blocks on a dead service.
-_VOICES_CACHE: list[Voice] | None = None
-_VOICES_CACHE_AT: float = 0.0
-_VOICES_FAILED_AT: float | None = None
 
 
 def available() -> bool:
@@ -71,12 +69,9 @@ def _endpoint(path: str) -> str:
 
 def resolve_voice(voice: str | None) -> str:
     """Map default aliases (``""``, ``"default"``, ``"0"``, ``None``) to turgenev."""
-    if voice is None:
+    if is_default_voice(voice):
         return DEFAULT_VOICE
-    stripped = voice.strip()
-    if stripped.lower() in DEFAULT_VOICE_ALIASES:
-        return DEFAULT_VOICE
-    return stripped
+    return (voice or "").strip()
 
 
 def _display_name(voice_id: str) -> str:
@@ -121,6 +116,35 @@ def _http_get_json(url: str, timeout: float) -> Any:
     return json.loads(body.decode("utf-8"))
 
 
+def _fetch_voices() -> list[Voice]:
+    payload = _http_get_json(
+        _endpoint("/v1/voices"), settings.voicy_voices_timeout_s
+    )
+    fetched = _parse_voices(payload)
+    if not fetched:
+        raise ValueError("empty voice list")
+    return fetched
+
+
+def _log_voices_failure(exc: Exception) -> None:
+    logger.warning(f"Qwen3-TTS (voicy): список голосов недоступен: {exc}")
+
+
+def _make_voice_cache() -> VoiceListCache[list[Voice]]:
+    return VoiceListCache(
+        _fetch_voices,
+        ttl=lambda: settings.voicy_voices_cache_s,
+        retry_s=lambda: settings.voicy_voices_retry_s,
+        fallback=_builtin_voices,
+        on_failure=_log_voices_failure,
+    )
+
+
+# Service voice-list cache (process-wide): a short-lived live list plus a
+# cool-down after failures, so GET /engines never blocks on a dead service.
+_VOICE_CACHE = _make_voice_cache()
+
+
 def voices() -> list[Voice]:
     """voicy voices (built-ins + voices added via ``voicy add-voice``).
 
@@ -129,33 +153,7 @@ def voices() -> list[Voice]:
     ``voicy_voices_cache_s`` and a failed fetch is not retried before
     ``voicy_voices_retry_s`` — GET /engines stays fast and never crashes.
     """
-    global _VOICES_CACHE, _VOICES_CACHE_AT, _VOICES_FAILED_AT
-    now = time.monotonic()
-    if (
-        _VOICES_CACHE is not None
-        and now - _VOICES_CACHE_AT < settings.voicy_voices_cache_s
-    ):
-        return list(_VOICES_CACHE)
-    if (
-        _VOICES_FAILED_AT is not None
-        and now - _VOICES_FAILED_AT < settings.voicy_voices_retry_s
-    ):
-        return list(_VOICES_CACHE) if _VOICES_CACHE else _builtin_voices()
-    try:
-        payload = _http_get_json(
-            _endpoint("/v1/voices"), settings.voicy_voices_timeout_s
-        )
-        fetched = _parse_voices(payload)
-        if not fetched:
-            raise ValueError("empty voice list")
-    except Exception as exc:
-        _VOICES_FAILED_AT = now
-        logger.warning(f"Qwen3-TTS (voicy): список голосов недоступен: {exc}")
-        return list(_VOICES_CACHE) if _VOICES_CACHE else _builtin_voices()
-    _VOICES_CACHE = fetched
-    _VOICES_CACHE_AT = now
-    _VOICES_FAILED_AT = None
-    return list(fetched)
+    return list(_VOICE_CACHE.get())
 
 
 def _error_detail(exc: HTTPError) -> str:

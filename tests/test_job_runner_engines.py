@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import types
 from pathlib import Path
 
 import pytest
@@ -12,7 +13,23 @@ from app import job_runner, main, text_processing
 from app.config import settings
 from app.engines import EngineCapabilities, EngineRequest, EngineUnavailable
 from app.models import JobPayload, JobStatus
-from app.storage import get_job, init_db, insert_job
+from app.storage import get_job, init_db, insert_job, update_job
+from conftest import patch_engines
+
+_THREE_CHUNK_BOOK = (
+    "Глава 1\n"
+    "Первое предложение. Второе предложение. Третье предложение.\n"
+)
+_PLAN_FILES = [
+    "chapter_001_part_001.mp3",
+    "chapter_001_part_002.mp3",
+    "chapter_001_part_003.mp3",
+]
+_CHUNK_TEXTS = [
+    "Первое предложение.",
+    "Второе предложение.",
+    "Третье предложение.",
+]
 
 
 def _caps(**overrides) -> EngineCapabilities:
@@ -152,6 +169,143 @@ def test_runner_passes_raw_chunks_and_writes_mp3_via_tmp_path(tmp_path: Path, mo
         assert out_file.exists()
         assert out_file.read_bytes().startswith(b"\xff\xf3FAKE_MP3:")
     assert not list(output_dir.glob("*.tmp.mp3"))
+
+
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _start_three_chunk_job(
+    tmp_path: Path, monkeypatch, job_id: str, *, concat: bool = False
+) -> tuple[job_runner.JobRunner, JobPayload, Path, list[RecordingEngine]]:
+    _, output_dir = _setup_settings(tmp_path, monkeypatch)
+    created: list[RecordingEngine] = []
+
+    def fake_resolve(request: EngineRequest) -> RecordingEngine:
+        engine = RecordingEngine(request)
+        created.append(engine)
+        return engine
+
+    monkeypatch.setattr(job_runner, "resolve_auto", fake_resolve)
+    source = tmp_path / "book.txt"
+    source.write_text(_THREE_CHUNK_BOOK, encoding="utf-8")
+    insert_job(
+        job_id=job_id,
+        source_path=str(source),
+        output_dir=str(output_dir),
+        voice="default",
+        speed=1.0,
+        use_gpu=False,
+        concat=concat,
+        meta={"engine": "auto"},
+    )
+    payload = JobPayload(
+        job_id=job_id,
+        source_path=source,
+        output_dir=output_dir,
+        engine="auto",
+        voice="default",
+        speed=1.0,
+        use_gpu=False,
+        concat=concat,
+    )
+    runner = job_runner.JobRunner()
+    runner._process_job(payload)
+    assert len(created) == 1
+    assert len(created[0].calls) == len(_PLAN_FILES)
+    created.clear()
+    return runner, payload, output_dir, created
+
+
+def _stub_ffmpeg(monkeypatch) -> dict[str, str]:
+    """Replace ffmpeg concat with a stub that records the concat list."""
+    recorded: dict[str, str] = {}
+    monkeypatch.setattr(
+        job_runner.shutil,
+        "which",
+        lambda name: "/usr/bin/ffmpeg" if name == "ffmpeg" else None,
+    )
+
+    def fake_run(args, capture_output=False, text=False, timeout=None):
+        concat_list = Path(args[args.index("-i") + 1])
+        recorded["list"] = concat_list.read_text(encoding="utf-8")
+        Path(args[-1]).write_bytes(b"FAKE_CONCAT_MP3")
+        return types.SimpleNamespace(returncode=0, stderr="")
+
+    monkeypatch.setattr(job_runner.subprocess, "run", fake_run)
+    return recorded
+
+
+def test_resume_hash_mismatch_replaces_entry_without_duplicates(
+    tmp_path: Path, monkeypatch
+) -> None:
+    runner, payload, output_dir, created = _start_three_chunk_job(
+        tmp_path, monkeypatch, "test-hash-mismatch"
+    )
+    manifest_path = output_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert [entry["file"] for entry in manifest["files"]] == _PLAN_FILES
+    assert [entry["text_sha256"] for entry in manifest["files"]] == [
+        _sha256(text) for text in _CHUNK_TEXTS
+    ]
+
+    tampered = json.loads(json.dumps(manifest))
+    tampered["files"][1]["text_sha256"] = "0" * 64
+    update_job(payload.job_id, status=JobStatus.PAUSED, meta=tampered)
+
+    runner._process_job(payload)
+
+    # Only the middle chunk needed regeneration.
+    assert len(created) == 1
+    assert [text for text, _ in created[0].calls] == [_CHUNK_TEXTS[1]]
+
+    job = get_job(payload.job_id)
+    assert job is not None
+    assert job["status"] == JobStatus.DONE.value
+    assert job["progress"] == 1.0
+    files = job["meta"]["files"]
+    assert [entry["file"] for entry in files] == _PLAN_FILES
+    assert [entry["text_sha256"] for entry in files] == [
+        _sha256(text) for text in _CHUNK_TEXTS
+    ]
+    written = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert [entry["file"] for entry in written["files"]] == _PLAN_FILES
+    assert [entry["text_sha256"] for entry in written["files"]] == [
+        _sha256(text) for text in _CHUNK_TEXTS
+    ]
+
+
+def test_resume_missing_file_regenerates_once_and_concat_has_plan_order(
+    tmp_path: Path, monkeypatch
+) -> None:
+    recorded = _stub_ffmpeg(monkeypatch)
+    runner, payload, output_dir, created = _start_three_chunk_job(
+        tmp_path, monkeypatch, "test-missing-file", concat=True
+    )
+    monkeypatch.setattr(settings, "concat_enabled", True)
+    recorded.pop("list", None)
+    (output_dir / _PLAN_FILES[1]).unlink()
+
+    runner._process_job(payload)
+
+    # Only the missing middle chunk needed regeneration.
+    assert len(created) == 1
+    assert [text for text, _ in created[0].calls] == [_CHUNK_TEXTS[1]]
+
+    job = get_job(payload.job_id)
+    assert job is not None
+    assert job["status"] == JobStatus.DONE.value
+    assert job["progress"] == 1.0
+    assert job["meta"]["concat_file"] == "book_full.mp3"
+    files = job["meta"]["files"]
+    assert [entry["file"] for entry in files] == _PLAN_FILES
+    assert len({entry["file"] for entry in files}) == len(_PLAN_FILES)
+    assert [entry["text_sha256"] for entry in files] == [
+        _sha256(text) for text in _CHUNK_TEXTS
+    ]
+    assert recorded["list"].splitlines() == [
+        f"file '{name}'" for name in _PLAN_FILES
+    ]
 
 
 def test_runner_uses_create_for_explicit_engine(tmp_path: Path, monkeypatch) -> None:
@@ -333,11 +487,9 @@ def test_api_job_with_default_speaker_uses_edge_default_voice(
     import edge_tts
 
     from app.engines import edge as edge_mod
-    from app.engines import silero as silero_mod
 
     _setup_settings(tmp_path, monkeypatch)
-    monkeypatch.setattr(silero_mod, "available", lambda: False)
-    monkeypatch.setattr(edge_mod, "available", lambda: True)
+    patch_engines(monkeypatch, available={"silero": False, "edge": True})
     monkeypatch.setattr(
         edge_mod,
         "edge_available_voices",
@@ -345,7 +497,6 @@ def test_api_job_with_default_speaker_uses_edge_default_voice(
     )
     monkeypatch.setattr(edge_mod, "_BLACKLISTED_VOICES", {})
     monkeypatch.setattr(edge_mod, "_VOICE_NAR_STREAK", {})
-    monkeypatch.setattr(edge_mod, "_VOICE_LIST_FAILED_AT", 0.0)
     monkeypatch.setattr(
         edge_mod,
         "_CIRCUIT_BREAKER",

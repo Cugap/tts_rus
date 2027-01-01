@@ -20,7 +20,7 @@ from tenacity import (
 
 from app.config import settings
 from app.engines import EngineRequest, EngineUnavailable
-from app.engines.registry import create, resolve_auto
+from app.engines.registry import create, has_engine, resolve_auto
 from app.models import JobStatus, JobPayload, ShutdownRequested
 from app.storage import get_job, insert_job, update_job
 from app.text_processing import load_chapters, split_text_safely
@@ -29,6 +29,31 @@ from app.text_processing import load_chapters, split_text_safely
 def _retryable_exception(exc: BaseException) -> bool:
     """EngineUnavailable is transient — pause the job instead of retrying."""
     return not isinstance(exc, EngineUnavailable)
+
+
+def _normalize_engine_name(engine_name: str) -> str:
+    """Fall back to ``auto`` for engine ids that are no longer registered.
+
+    Old jobs.db files may store engine ids removed in #15 (or any unknown id).
+    They must still resume: fall back to ``auto`` with a warning; existing
+    chunks regenerate once because text hashes no longer match (§2.4).
+    """
+    if engine_name != "auto" and not has_engine(engine_name):
+        logger.warning(
+            f"Engine '{engine_name}' is not registered — falling back to auto"
+        )
+        return "auto"
+    return engine_name
+
+
+def _chunk_filename(chapter_num: int, part_num: int, sub_part_num: int) -> str:
+    if sub_part_num:
+        return f"chapter_{chapter_num:03d}_part_{part_num:03d}_{sub_part_num:03d}.mp3"
+    return f"chapter_{chapter_num:03d}_part_{part_num:03d}.mp3"
+
+
+def _text_sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 class JobRunner:
@@ -111,7 +136,7 @@ class JobRunner:
             return False
 
         meta = job.get("meta", {})
-        engine_name = meta.get("engine", "auto") or "auto"
+        engine_name = _normalize_engine_name(meta.get("engine", "auto") or "auto")
         voice = job.get("voice", "default")
         speed = job.get("speed", 1.0)
         use_gpu = bool(job.get("use_gpu", True))
@@ -237,7 +262,7 @@ class JobRunner:
         job_id = payload.job_id
         source_path = payload.source_path
         output_dir = payload.output_dir
-        engine_name = payload.engine
+        engine_name = _normalize_engine_name(payload.engine)
         voice = payload.voice
         speed = payload.speed
         use_gpu = payload.use_gpu
@@ -245,9 +270,10 @@ class JobRunner:
         # ── Load existing state for resume ────────────────────────────────
         existing_job = get_job(job_id)
         existing_meta: dict = (existing_job or {}).get("meta", {}) or {}
-        completed_files: set[str] = set()
-        for entry in existing_meta.get("files", []):
-            completed_files.add(entry["file"])
+        existing_files: list[dict] = existing_meta.get("files", []) or []
+        completed_files: set[str] = {
+            entry.get("file", "") for entry in existing_files if entry.get("file")
+        }
 
         is_resume = len(completed_files) > 0
         if is_resume:
@@ -280,7 +306,7 @@ class JobRunner:
             engine = resolve_auto(request)
         else:
             engine = create(engine_name, request)
-        engine_id = getattr(engine, "id", "unknown")
+        engine_id = engine.id
 
         # Chunk size comes from the engine's declared capabilities. The text
         # is passed raw: normalization (numbers/punctuation, stress marks)
@@ -289,6 +315,8 @@ class JobRunner:
 
         # Plan: list of (chapter_num, part_num, sub_part_num, raw_text)
         plan: list[tuple[int, int, int, str]] = []
+        planned_filenames: list[str] = []
+        planned_text: dict[str, str] = {}
 
         for chapter in chapters:
             chunks = split_text_safely(
@@ -296,23 +324,14 @@ class JobRunner:
             )
             for part_idx, chunk in enumerate(chunks, start=1):
                 plan.append((chapter.number, part_idx, 0, chunk))
+                filename = _chunk_filename(chapter.number, part_idx, 0)
+                planned_filenames.append(filename)
+                planned_text[filename] = chunk
 
         total = len(plan)
+        current_filenames = set(planned_filenames)
 
-        # ── Build filename set for current plan (for resume integrity) ────
-        current_filenames: set[str] = set()
-        for chapter_num, part_num, sub_part_num, _ in plan:
-            if sub_part_num:
-                current_filenames.add(
-                    f"chapter_{chapter_num:03d}_part_{part_num:03d}_{sub_part_num:03d}.mp3"
-                )
-            else:
-                current_filenames.add(
-                    f"chapter_{chapter_num:03d}_part_{part_num:03d}.mp3"
-                )
-
-        # Only count previously-completed files that match the current plan
-        valid_completed = completed_files & current_filenames
+        # Only count previously-completed files that match the current plan.
         stale_completed = completed_files - current_filenames
         if stale_completed:
             logger.warning(
@@ -320,24 +339,59 @@ class JobRunner:
                 f"— chunk size or splitting may have changed"
             )
 
-        done = len(valid_completed)
+        # Deduplicate existing manifest entries by filename (the latest entry
+        # wins) and keep only chunks that are still valid: the file must exist
+        # and its text hash must match the current chunk text.
+        existing_by_name: dict[str, dict] = {}
+        for entry in existing_files:
+            filename = entry.get("file", "")
+            if filename in current_filenames:
+                existing_by_name[filename] = entry
+
+        manifest_entries: dict[str, dict] = {}
+        for filename in planned_filenames:
+            entry = existing_by_name.get(filename)
+            if entry is None:
+                continue
+            out_file = output_dir / filename
+            if not out_file.exists():
+                logger.info(
+                    f"Chunk {filename} is in manifest but file is missing — regenerating"
+                )
+                continue
+            stored_hash = entry.get("text_sha256", "")
+            text_hash = _text_sha256(planned_text[filename])
+            if stored_hash and stored_hash != text_hash:
+                logger.warning(
+                    f"Text hash mismatch for {filename} — "
+                    f"regenerating (splitting may have changed)"
+                )
+                continue
+            manifest_entries[filename] = entry
+
+        done = len(manifest_entries)
 
         # Восстанавливаем прогресс при возобновлении: после
         # update_job(status=RUNNING, progress=0.0) выше UI показывал бы 0%,
         # пока не синтезируется первый новый чанк.
         if done:
-            update_job(job_id, progress=min(done / total, 1.0))
+            update_job(job_id, progress=min(done / total, 1.0) if total else 1.0)
 
-        # Build manifest from existing state (resume) or fresh
-        # Strip stale entries — only keep valid ones
-        existing_files = existing_meta.get("files", [])
+        def ordered_manifest_files() -> list[dict]:
+            # Plan order (chapter, part, sub_part) — concat relies on it.
+            return [
+                manifest_entries[name]
+                for name in planned_filenames
+                if name in manifest_entries
+            ]
+
         manifest: dict = {
             "engine": engine_id,
-            "device": getattr(engine, "device", "cpu"),
+            "device": engine.device,
             "speaker": voice,
             "chunk_size": chunk_size,
             "chapters": existing_meta.get("chapters", []),
-            "files": [f for f in existing_files if f.get("file", "") in valid_completed],
+            "files": ordered_manifest_files(),
         }
 
         # Verify stored chunk_size matches (warn if resume with different size)
@@ -371,31 +425,16 @@ class JobRunner:
             engine.synthesize(chunk_text, out_path)
 
         for chapter_num, part_num, sub_part_num, text in plan:
-            if sub_part_num:
-                filename = f"chapter_{chapter_num:03d}_part_{part_num:03d}_{sub_part_num:03d}.mp3"
-            else:
-                filename = f"chapter_{chapter_num:03d}_part_{part_num:03d}.mp3"
+            filename = _chunk_filename(chapter_num, part_num, sub_part_num)
             out_file = output_dir / filename
             # Temporary path keeps the .mp3 suffix (real MP3 is written by
             # the engine) and is renamed atomically to the final target.
             tmp_file = out_file.with_name(f"{out_file.stem}.tmp{out_file.suffix}")
 
             # ── Skip already-completed chunks ──────────────────────────────
-            if filename in valid_completed and out_file.exists():
-                # Verify text hash matches (detect splitting changes)
-                text_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
-                stored_hash = next(
-                    (e.get("text_sha256", "") for e in manifest["files"]
-                     if e.get("file") == filename), ""
-                )
-                if stored_hash and text_hash != stored_hash:
-                    logger.warning(
-                        f"Text hash mismatch for {filename} — "
-                        f"regenerating (splitting may have changed)"
-                    )
-                else:
-                    logger.debug(f"Skipping {filename} (already done)")
-                    continue
+            if filename in manifest_entries:
+                logger.debug(f"Skipping {filename} (already done)")
+                continue
 
             # Clean up any stale tmp file from a previous run
             tmp_file.unlink(missing_ok=True)
@@ -405,18 +444,20 @@ class JobRunner:
             synthesize_with_retry(text, tmp_file)
             tmp_file.replace(out_file)
 
-            done += 1
-            progress = min(done / total, 1.0)
-            text_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
             manifest_entry: dict = {
                 "chapter": chapter_num,
                 "part": part_num,
                 "file": filename,
-                "text_sha256": text_hash,
+                "text_sha256": _text_sha256(text),
             }
             if sub_part_num:
                 manifest_entry["sub_part"] = sub_part_num
-            manifest["files"].append(manifest_entry)
+            # Replace any previous entry for this filename; the ordered list
+            # is rebuilt from the plan so there are no duplicates and concat
+            # sees files in chapter/part/sub_part order.
+            manifest_entries[filename] = manifest_entry
+            manifest["files"] = ordered_manifest_files()
+            progress = min(len(manifest_entries) / total, 1.0) if total else 1.0
             update_job(job_id, progress=progress, meta=manifest)
 
             # ── Cooperative shutdown / cancel check ────────────────────────

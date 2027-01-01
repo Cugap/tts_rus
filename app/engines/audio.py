@@ -6,6 +6,7 @@ from pathlib import Path
 
 from loguru import logger
 
+from app.audio_dsp import normalize_peak, trim_silence
 from app.config import settings
 
 
@@ -34,27 +35,25 @@ def postprocess_wav(wav_path: Path) -> None:
             # Convert to mono by averaging channels
             data = data.mean(axis=1)
 
+        # Work in the normalized [-1, 1] domain shared with audio_dsp.
+        scale = 32767.0
+        data = data / scale
+
         # ── Trim leading/trailing silence ──────────────────────────────
         if settings.audio_trim_silence:
-            threshold_abs = 10.0 ** (settings.audio_trim_threshold_db / 20.0) * 32767.0
-            mask = np.abs(data) > threshold_abs
-            if mask.any():
-                # Extend boundaries by 50ms for safety
-                safety = int(sr * 0.05)
-                start = max(0, int(np.argmax(mask)) - safety)
-                end = min(len(data), len(data) - int(np.argmax(mask[::-1])) + safety)
-                data = data[start:end]
+            data = trim_silence(
+                data,
+                sr,
+                threshold_db=settings.audio_trim_threshold_db,
+                min_duration=0.05,
+            )
 
         # ── Peak normalization (to -1 dB) ──────────────────────────────
         if settings.audio_normalize_peak and len(data) > 0:
-            peak = np.max(np.abs(data))
-            if peak > 0:
-                target_peak = 32767.0 * 0.89  # -1 dBFS
-                gain = target_peak / peak
-                data = np.clip(data * gain, -32767.0, 32767.0)
+            data = normalize_peak(data)
 
         # Write back
-        pcm_out = data.astype(dtype).tobytes()
+        pcm_out = np.clip(data * scale, -scale, scale).astype(dtype).tobytes()
         with wave.open(str(wav_path), "wb") as wf:
             wf.setnchannels(1)
             wf.setsampwidth(sampwidth)

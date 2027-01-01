@@ -14,7 +14,12 @@ from typing import Any
 
 from app.config import settings
 from app.engines.audio import wav_to_mp3
-from app.engines.base import EngineCapabilities, EngineRequest, Voice
+from app.engines.base import (
+    EngineCapabilities,
+    EngineRequest,
+    Voice,
+    is_default_voice,
+)
 from app.text_processing import normalize_text, split_text_safely
 
 ID = "silero"
@@ -42,7 +47,6 @@ _SILERO_VOICES: tuple[Voice, ...] = (
     Voice(id="xenia", name="Ксения (xenia, женский)"),
 )
 SILERO_VOICES: tuple[str, ...] = tuple(voice.id for voice in _SILERO_VOICES)
-_DEFAULT_VOICE_ALIASES = frozenset({"", "default", "0"})
 
 
 def _import_torch() -> Any | None:
@@ -100,9 +104,9 @@ def resolve_voice(voice: str | None) -> str:
     Empty value, ``default`` and UI's auto value ``0`` fall back to
     ``aidar``. Unknown voices are an error — never a silent fallback.
     """
-    normalized = (voice or "").strip().lower()
-    if normalized in _DEFAULT_VOICE_ALIASES:
+    if is_default_voice(voice):
         return DEFAULT_VOICE
+    normalized = (voice or "").strip().lower()
     if normalized in SILERO_VOICES:
         return normalized
     raise ValueError(

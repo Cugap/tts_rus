@@ -9,7 +9,14 @@ from pathlib import Path
 from loguru import logger
 
 from app.config import settings
-from app.engines.base import EngineCapabilities, EngineRequest, EngineUnavailable, Voice
+from app.engines.base import (
+    EngineCapabilities,
+    EngineRequest,
+    EngineUnavailable,
+    Voice,
+    is_default_voice,
+)
+from app.engines.voice_cache import VoiceListCache
 from app.text_processing import normalize_text_no_accents
 
 ID = "edge"
@@ -44,9 +51,6 @@ _FALLBACK_VOICES: tuple[str, ...] = (
     "ru-RU-SvetlanaNeural",
 )
 
-# Request/UI default speaker values (the job form defaults to "0").
-DEFAULT_VOICE_ALIASES = frozenset({"", "default", "0"})
-
 
 def resolve_voice(voice: str | None) -> str:
     """Map request/UI default values to ``settings.edge_voice``.
@@ -54,9 +58,9 @@ def resolve_voice(voice: str | None) -> str:
     Empty value, ``default``, ``None`` and the UI's auto value ``0`` mean
     "engine default voice"; explicit voice ids pass through unchanged.
     """
-    if voice is None or voice.strip().lower() in DEFAULT_VOICE_ALIASES:
+    if is_default_voice(voice):
         return settings.edge_voice
-    return voice.strip()
+    return (voice or "").strip()
 
 
 def edge_ru_voices(voices: list[str]) -> list[str]:
@@ -232,13 +236,52 @@ _BLACKLISTED_VOICES: dict[str, float] = {}
 # Per-voice NoAudioReceived streak (counts across chunks, so a voice
 # failing once per chunk still reaches the blacklist threshold).
 _VOICE_NAR_STREAK: dict[str, int] = {}
-# Service voice list cache. None = not fetched yet; [] = last fetch
-# failed (retried after a cool-down, not cached forever).
-_KNOWN_VOICES: list[str] | None = None
-_VOICE_LIST_FAILED_AT: float = 0.0
+# Service voice list cache: a successful list is cached indefinitely, a
+# failed fetch is retried after a cool-down instead of being cached forever.
 _VOICE_LIST_RETRY_S: float = 60.0
 # Circuit breaker — session-wide, fast-fails when the service degrades.
 _CIRCUIT_BREAKER: CircuitBreaker | None = None
+
+
+def _fetch_service_voices() -> list[str]:
+    """Fetch the live Edge voice list (blocking, wrapped in a timeout)."""
+    import asyncio
+
+    import edge_tts
+
+    async def _fetch() -> list[str]:
+        voices_list = await asyncio.wait_for(
+            edge_tts.list_voices(),
+            timeout=settings.edge_voice_list_timeout_s,
+        )
+        return [v["ShortName"] for v in voices_list]
+
+    return asyncio.run(_fetch())
+
+
+def _fetch_known_voices() -> list[str]:
+    voices_list = _fetch_service_voices()
+    if not voices_list:
+        raise ValueError("empty voice list")
+    logger.debug(f"Edge TTS: получен список голосов ({len(voices_list)})")
+    return voices_list
+
+
+def _log_voices_failure(exc: Exception) -> None:
+    logger.warning(f"Edge TTS: не удалось получить список голосов: {exc}")
+
+
+def _make_voice_cache() -> VoiceListCache[list[str]]:
+    return VoiceListCache(
+        _fetch_known_voices,
+        ttl=None,
+        retry_s=_VOICE_LIST_RETRY_S,
+        fallback=lambda: [],
+        on_failure=_log_voices_failure,
+    )
+
+
+_VOICE_CACHE = _make_voice_cache()
 
 
 def available() -> bool:
@@ -282,36 +325,7 @@ def edge_available_voices() -> list[str]:
     The fetch is wrapped in a timeout: a throttled service must not
     hang the synchronous GET /engines endpoint.
     """
-    global _KNOWN_VOICES, _VOICE_LIST_FAILED_AT
-    if _KNOWN_VOICES:
-        return _KNOWN_VOICES
-    if _KNOWN_VOICES is not None:
-        # Last fetch failed — don't hammer a throttled service from
-        # every chunk; retry only after the cool-down.
-        since_fail = _time_module.monotonic() - _VOICE_LIST_FAILED_AT
-        if since_fail < _VOICE_LIST_RETRY_S:
-            return []
-    try:
-        import asyncio
-
-        import edge_tts
-
-        async def _fetch() -> list[str]:
-            voices_list = await asyncio.wait_for(
-                edge_tts.list_voices(),
-                timeout=settings.edge_voice_list_timeout_s,
-            )
-            return [v["ShortName"] for v in voices_list]
-
-        _KNOWN_VOICES = asyncio.run(_fetch())
-        logger.debug(
-            f"Edge TTS: получен список голосов ({len(_KNOWN_VOICES)})"
-        )
-    except Exception as exc:
-        _KNOWN_VOICES = []
-        _VOICE_LIST_FAILED_AT = _time_module.monotonic()
-        logger.warning(f"Edge TTS: не удалось получить список голосов: {exc}")
-    return _KNOWN_VOICES
+    return _VOICE_CACHE.get()
 
 
 def _unblacklisted(voices_list: list[str]) -> list[str]:
