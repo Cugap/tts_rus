@@ -15,6 +15,7 @@ from app import text_processing as tp
 from app.engines import Engine, EngineRequest, create, list_engines, resolve_auto
 from app.engines import edge as edge_mod
 from app.engines import hf_vits as hf_vits_mod
+from app.engines import qwen3tts as qwen_mod
 from app.engines import sapi as sapi_mod
 from app.engines import silero as silero_mod
 from app.engines import xtts as xtts_mod
@@ -31,6 +32,18 @@ RUACCENT_PAIR_OUTPUT = (
     "В з+амке б+ыло темн+о и т+ихо. Кл+юч от замк+а т+ак и н+е нашл+и."
 )
 _VOWELS = "аеёиоуыэюя"
+
+
+@pytest.fixture(autouse=True)
+def _offline_voicy(monkeypatch) -> None:
+    """Never touch the live voicy server from Silero tests (/engines lists it)."""
+
+    def _offline(*args, **kwargs):
+        raise OSError("voicy offline")
+
+    monkeypatch.setattr(qwen_mod, "urlopen", _offline)
+    monkeypatch.setattr(qwen_mod, "_VOICES_CACHE", None)
+    monkeypatch.setattr(qwen_mod, "_VOICES_FAILED_AT", None)
 
 
 def _stressed_vowel_index(word: str) -> int:
@@ -107,7 +120,9 @@ def test_list_engines_includes_silero_with_capabilities_and_voices(monkeypatch) 
 
     engines = list_engines()
 
-    assert list(engines) == ["silero", "edge", "xtts", "hf_vits_local", "sapi"]
+    assert list(engines) == [
+        "silero", "edge", "qwen3tts", "xtts", "hf_vits_local", "sapi",
+    ]
     entry = engines["silero"]
     assert entry["name"] == "Silero v5_6_ru"
     assert entry["capabilities"] == EXPECTED_SILERO_CAPABILITIES

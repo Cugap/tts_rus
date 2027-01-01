@@ -1,10 +1,11 @@
 """Explicit ordered registry of TTS engines.
 
 The registry is a plain ordered list of entries (no decorators, no
-auto-import). Order of ``_ENTRIES`` among entries with ``auto=True`` is the
-``auto`` preference order: silero → edge → legacy (xtts, hf_vits_local, sapi).
-Entries with ``auto=False`` (e.g. the optional qwen3tts engine) are listed by
-``GET /engines`` but never chosen by ``auto``.
+auto-import). ``_ENTRIES`` order is the order shown in ``GET /engines``;
+``resolve_auto`` walks only entries with ``in_auto=True`` in that order —
+the ``auto`` preference order: silero → edge → legacy (xtts, hf_vits_local,
+sapi). ``qwen3tts`` is registered with ``in_auto=False``: it is optional and
+must be requested explicitly.
 """
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ from typing import Any
 
 from loguru import logger
 
-from app.engines import edge, hf_vits, sapi, silero, xtts
+from app.engines import edge, hf_vits, qwen3tts, sapi, silero, xtts
 from app.engines.base import Engine, EngineCapabilities, EngineRequest, Voice
 
 
@@ -35,7 +36,7 @@ class EngineEntry:
     voices: Callable[[], list[Voice]]
     available: Callable[[], bool] = _always_available
     extra: Callable[[], dict[str, Any]] = _no_extra
-    auto: bool = True
+    in_auto: bool = True
 
 
 # Explicit ordered list — id → factory + metadata.
@@ -55,6 +56,15 @@ _ENTRIES: tuple[EngineEntry, ...] = (
         factory=lambda request: edge.EdgeEngine(request),
         voices=lambda: edge.voices(),
         available=lambda: edge.available(),
+    ),
+    EngineEntry(
+        id=qwen3tts.ID,
+        name=qwen3tts.NAME,
+        capabilities=qwen3tts.CAPABILITIES,
+        factory=lambda request: qwen3tts.Qwen3TTSEngine(request),
+        voices=lambda: qwen3tts.voices(),
+        available=lambda: qwen3tts.available(),
+        in_auto=False,
     ),
     EngineEntry(
         id=xtts.ID,
@@ -132,9 +142,7 @@ def resolve_auto(request: EngineRequest) -> Engine:
     loading fails), log a warning and try the next candidate.
     """
     for entry in _ENTRIES:
-        if not entry.auto:
-            continue
-        if not entry.available():
+        if not entry.in_auto or not entry.available():
             continue
         try:
             return entry.factory(request)
