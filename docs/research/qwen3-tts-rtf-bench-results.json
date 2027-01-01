@@ -100,9 +100,49 @@
     },
     "vmhwm_mib": 3212.1
   },
-  "verdict": "Qwen3-TTS on CPU (voicy GGUF q5_k) does not fit the 2-3 h/book budget on this machine: RTF 1.14 (repeat chunk, light contention) to 2.20 (full run, heavy contention) => 9-14 h to 18-26 h for 8-12 h of audio. Budget would require RTF <= 0.17-0.38.",
+  "verdict": "Even on a clean idle machine Qwen3-TTS on CPU (voicy GGUF q5_k) does not fit the 2-3 h/book budget: RTF 0.67 => 5.4-8.1 h for 8-12 h of audio (budget requires RTF <= 0.17-0.38). Under extraneous load RTF degrades to 2.20 (18-26 h/book). Usable as background/overnight batch, not within budget.",
   "side_observations": [
     "voicy ggml_vulkan detects AMD Radeon 8060S iGPU (RADV STRIX_HALO, unified memory); --cpu forced CPU backend.",
     "One RUAccent stress-marking call failed on chunk 2: ONNX Runtime error 'BroadcastIterator ... 512 by 588' (phrase >512 tokens) — that phrase was left without stress marks."
-  ]
+  ],
+  "run_3_idle_full": {
+    "note": "Clean machine: game closed, load average 0.78, memory pressure 0, CPU pressure 0. Same text/voice/chunks as run 1.",
+    "voice": "turgenev",
+    "chunks": 3,
+    "total_chars": 6000,
+    "total_audio_seconds": 421.1,
+    "total_audio_minutes": 7.02,
+    "total_gen_seconds": 283.2,
+    "rtf": 0.673,
+    "peak_rss_mib_sampled": 3192.4,
+    "per_chunk": [
+      {
+        "chunk": 1,
+        "chars": 1687,
+        "gen_seconds": 89.81,
+        "audio_seconds": 134.32,
+        "rtf": 0.669
+      },
+      {
+        "chunk": 2,
+        "chars": 2439,
+        "gen_seconds": 119.4,
+        "audio_seconds": 177.52,
+        "rtf": 0.673
+      },
+      {
+        "chunk": 3,
+        "chars": 1798,
+        "gen_seconds": 74.04,
+        "audio_seconds": 109.28,
+        "rtf": 0.678
+      }
+    ],
+    "book_projections_hours": {
+      "8h_audio": 5.4,
+      "10h_audio": 6.7,
+      "12h_audio": 8.1
+    },
+    "vmhwm_mib": 3192.4
+  }
 }
