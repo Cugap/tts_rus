@@ -4,49 +4,19 @@ from __future__ import annotations
 from pathlib import Path
 
 from app import config, text_processing
+from conftest import LEGACY_ENGINE_A, LEGACY_REMOVED_FILES, LEGACY_SETTINGS
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# Legacy identifiers are assembled from parts so the repo-wide removal grep
-# (issue #15 acceptance criteria) stays clean.
-_LEGACY = "xt" + "ts"
-
-
-def _legacy_settings() -> tuple[str, ...]:
-    return (
-        "max_chars_per_chunk",
-        "min_chars_per_chunk",
-        "memory_reduction_factor",
-        _LEGACY + "_max_chars",
-        _LEGACY + "_temperature",
-        _LEGACY + "_top_k",
-        _LEGACY + "_top_p",
-        _LEGACY + "_repetition_penalty",
-        "use_" + "deep" + "speed",
-        "low" + "_vram",
-    )
-
-
-def _removed_files() -> tuple[str, ...]:
-    return (
-        f"app/engines/{_LEGACY}.py",
-        "app/engines/hf_" + "vits.py",
-        "app/engines/" + "sa" + "pi.py",
-        f"app/_{_LEGACY}_synthesize.py",
-        "setup.py",
-        "requirements-gpu-py311.txt",
-        f"tests/test_{_LEGACY}.py",
-    )
-
 
 def test_legacy_engine_assets_are_removed() -> None:
-    for rel_path in _removed_files():
+    for rel_path in LEGACY_REMOVED_FILES:
         assert not (_REPO_ROOT / rel_path).exists(), rel_path
 
 
 def test_legacy_config_settings_are_removed() -> None:
     fields = set(config.Settings.model_fields)
-    assert fields.isdisjoint(_legacy_settings())
+    assert fields.isdisjoint(LEGACY_SETTINGS)
     # Shared settings that survive the cleanup.
     assert "edge_max_chars_per_chunk" in fields
     assert "silero_model_path" in fields
@@ -54,9 +24,9 @@ def test_legacy_config_settings_are_removed() -> None:
 
 
 def test_legacy_text_normalizer_is_removed() -> None:
-    assert not hasattr(text_processing, "normalize_text_for_" + _LEGACY)
+    assert not hasattr(text_processing, "normalize_text_for_" + LEGACY_ENGINE_A)
     doc = (text_processing.normalize_punctuation.__doc__ or "").lower()
-    assert _LEGACY not in doc
+    assert LEGACY_ENGINE_A not in doc
     assert "bpe" not in doc
     # The shared helpers survive.
     assert callable(text_processing.normalize_text)

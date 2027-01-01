@@ -4,16 +4,14 @@ import json
 import sqlite3
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app import job_runner, main, text_processing
 from app.engines import EngineCapabilities, EngineRequest
 from app.models import JobPayload, JobStatus
 from app.storage import get_job, init_db, insert_job
-
-# Legacy form fields / DB columns removed in #15 — assembled from parts so
-# the repo-wide removal grep stays clean.
-_LEGACY_FORM_FIELDS = ("use_" + "deep" + "speed", "low" + "_vram")
+from conftest import LEGACY_ENGINE_A, LEGACY_FORM_FIELDS
 
 
 class FakeEngine:
@@ -130,7 +128,7 @@ def test_create_job_works_without_legacy_fields_and_ignores_extra_form_fields(
 
     # Neither JobPayload nor the removed form fields are part of the API model.
     payload_fields = set(JobPayload.model_fields)
-    assert payload_fields.isdisjoint(_LEGACY_FORM_FIELDS)
+    assert payload_fields.isdisjoint(LEGACY_FORM_FIELDS)
     assert {"engine", "voice", "speed", "use_gpu", "concat"} <= payload_fields
 
     with TestClient(main.app) as client:
@@ -143,8 +141,8 @@ def test_create_job_works_without_legacy_fields_and_ignores_extra_form_fields(
                 "speed": "1.0",
                 "use_gpu": "false",
                 # Old clients may still send the removed fields: ignored.
-                _LEGACY_FORM_FIELDS[0]: "true",
-                _LEGACY_FORM_FIELDS[1]: "true",
+                LEGACY_FORM_FIELDS[0]: "true",
+                LEGACY_FORM_FIELDS[1]: "true",
             },
         )
         assert response.status_code == 200
@@ -160,7 +158,7 @@ def test_create_job_works_without_legacy_fields_and_ignores_extra_form_fields(
 
 def _create_old_schema_db(db_path: Path) -> None:
     """Create jobs.db with the pre-#15 schema (incl. legacy columns)."""
-    legacy_a, legacy_b = _LEGACY_FORM_FIELDS
+    legacy_a, legacy_b = LEGACY_FORM_FIELDS
     conn = sqlite3.connect(db_path)
     conn.execute(
         f"""
@@ -194,7 +192,7 @@ def test_old_schema_jobs_db_opens_inserts_and_resumes(tmp_path, monkeypatch) -> 
     old_output = output_dir / "old_book"
     old_output.mkdir(parents=True, exist_ok=True)
 
-    legacy_a, legacy_b = _LEGACY_FORM_FIELDS
+    legacy_a, legacy_b = LEGACY_FORM_FIELDS
     conn = sqlite3.connect(db_path)
     conn.execute(
         f"""
@@ -216,12 +214,12 @@ def test_old_schema_jobs_db_opens_inserts_and_resumes(tmp_path, monkeypatch) -> 
     conn = sqlite3.connect(db_path)
     columns = {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}
     conn.close()
-    assert set(_LEGACY_FORM_FIELDS) <= columns
+    assert set(LEGACY_FORM_FIELDS) <= columns
 
     # Legacy columns are no longer read into job dicts/API responses.
     old_job = get_job("old-job")
     assert old_job is not None
-    assert set(_LEGACY_FORM_FIELDS).isdisjoint(old_job)
+    assert set(LEGACY_FORM_FIELDS).isdisjoint(old_job)
 
     new_source = tmp_path / "new_book.txt"
     new_source.write_text("Глава 1\nНовый текст.\n", encoding="utf-8")
@@ -245,3 +243,53 @@ def test_old_schema_jobs_db_opens_inserts_and_resumes(tmp_path, monkeypatch) -> 
     assert resumed is not None
     assert resumed["status"] == JobStatus.DONE.value
     assert resumed["progress"] == 1.0
+
+
+@pytest.mark.parametrize("stored_engine", [LEGACY_ENGINE_A, "unknown-engine-id"])
+def test_paused_job_with_removed_or_unknown_engine_resumes_via_auto(
+    stored_engine: str, tmp_path: Path, monkeypatch
+) -> None:
+    db_path, output_dir = _setup_runner(tmp_path, monkeypatch)
+    _create_old_schema_db(db_path)
+
+    source = tmp_path / "old_book.txt"
+    source.write_text("Глава 1\nТекст старого задания.\n", encoding="utf-8")
+    old_output = output_dir / "old_book"
+    old_output.mkdir(parents=True, exist_ok=True)
+
+    legacy_a, legacy_b = LEGACY_FORM_FIELDS
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        f"""
+        INSERT INTO jobs (id, source_path, output_dir, voice, speed, use_gpu, concat,
+                          {legacy_a}, {legacy_b}, status, progress, error, meta_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            "old-engine-job", str(source), str(old_output), "default", 1.0, 0, 1,
+            1, 1, JobStatus.PAUSED.value, 0.0, "old pause",
+            json.dumps({"engine": stored_engine}),
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+    def _forbidden_create(name: str, request: EngineRequest) -> FakeEngine:
+        raise AssertionError(f"create() must not be called for {name!r}")
+
+    monkeypatch.setattr(job_runner, "create", _forbidden_create)
+    init_db()
+    runner = job_runner.JobRunner()
+    monkeypatch.setattr(main, "runner", runner)
+
+    assert runner.resume_job("old-engine-job") is True
+    runner._queue.join()
+
+    resumed = get_job("old-engine-job")
+    assert resumed is not None
+    assert resumed["status"] == JobStatus.DONE.value
+    assert resumed["progress"] == 1.0
+    # The fallback engine resolved via auto is recorded in the manifest/meta.
+    assert resumed["meta"]["engine"] == "fake_tts"
+    manifest = json.loads((old_output / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["engine"] == "fake_tts"

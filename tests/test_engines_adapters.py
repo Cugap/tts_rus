@@ -36,10 +36,10 @@ def edge_state(monkeypatch):
     monkeypatch.setattr(edge_mod, "_VOICE_NAR_STREAK", {})
     monkeypatch.setattr(
         edge_mod,
-        "_KNOWN_VOICES",
-        ["ru-RU-DmitryNeural", "ru-RU-SvetlanaNeural"],
+        "_fetch_service_voices",
+        lambda: ["ru-RU-DmitryNeural", "ru-RU-SvetlanaNeural"],
     )
-    monkeypatch.setattr(edge_mod, "_VOICE_LIST_FAILED_AT", 0.0)
+    monkeypatch.setattr(edge_mod, "_VOICE_CACHE", edge_mod._make_voice_cache())
     monkeypatch.setattr(
         edge_mod,
         "_CIRCUIT_BREAKER",
@@ -181,3 +181,34 @@ def test_edge_voices_fall_back_to_static_list(monkeypatch) -> None:
         Voice(voice, edge_mod.EDGE_VOICE_NAMES[voice])
         for voice in edge_mod.EDGE_DEFAULT_VOICES
     ]
+
+
+def test_edge_available_voices_caches_success_forever(monkeypatch) -> None:
+    calls: list[int] = []
+    monkeypatch.setattr(
+        edge_mod,
+        "_fetch_known_voices",
+        lambda: calls.append(1) or ["ru-RU-DmitryNeural"],
+    )
+    monkeypatch.setattr(edge_mod, "_VOICE_CACHE", edge_mod._make_voice_cache())
+
+    assert edge_mod.edge_available_voices() == ["ru-RU-DmitryNeural"]
+    assert edge_mod.edge_available_voices() == ["ru-RU-DmitryNeural"]
+    assert calls == [1]
+
+
+def test_edge_available_voices_failure_returns_empty_and_cools_down(
+    monkeypatch,
+) -> None:
+    calls: list[int] = []
+
+    def fail() -> list[str]:
+        calls.append(1)
+        raise OSError("offline")
+
+    monkeypatch.setattr(edge_mod, "_fetch_known_voices", fail)
+    monkeypatch.setattr(edge_mod, "_VOICE_CACHE", edge_mod._make_voice_cache())
+
+    assert edge_mod.edge_available_voices() == []
+    assert edge_mod.edge_available_voices() == []  # within the cool-down
+    assert calls == [1]

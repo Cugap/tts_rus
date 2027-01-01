@@ -18,10 +18,6 @@ from app.engines import edge, qwen3tts, silero
 from app.engines.base import Engine, EngineCapabilities, EngineRequest, Voice
 
 
-def _always_available() -> bool:
-    return True
-
-
 @dataclass(frozen=True)
 class EngineEntry:
     id: str
@@ -29,7 +25,7 @@ class EngineEntry:
     capabilities: EngineCapabilities
     factory: Callable[[EngineRequest], Engine]
     voices: Callable[[], list[Voice]]
-    available: Callable[[], bool] = _always_available
+    available: Callable[[], bool]
     in_auto: bool = True
 
 
@@ -39,28 +35,38 @@ _ENTRIES: tuple[EngineEntry, ...] = (
         id=silero.ID,
         name=silero.NAME,
         capabilities=silero.CAPABILITIES,
-        factory=lambda request: silero.SileroEngine(request),
-        voices=lambda: silero.voices(),
-        available=lambda: silero.available(),
+        factory=silero.SileroEngine,
+        voices=silero.voices,
+        available=silero.available,
     ),
     EngineEntry(
         id=edge.ID,
         name=edge.NAME,
         capabilities=edge.CAPABILITIES,
-        factory=lambda request: edge.EdgeEngine(request),
-        voices=lambda: edge.voices(),
-        available=lambda: edge.available(),
+        factory=edge.EdgeEngine,
+        voices=edge.voices,
+        available=edge.available,
     ),
     EngineEntry(
         id=qwen3tts.ID,
         name=qwen3tts.NAME,
         capabilities=qwen3tts.CAPABILITIES,
-        factory=lambda request: qwen3tts.Qwen3TTSEngine(request),
-        voices=lambda: qwen3tts.voices(),
-        available=lambda: qwen3tts.available(),
+        factory=qwen3tts.Qwen3TTSEngine,
+        voices=qwen3tts.voices,
+        available=qwen3tts.available,
         in_auto=False,
     ),
 )
+
+
+def known_engine_ids() -> tuple[str, ...]:
+    """Return registered engine ids in registry (display/auto) order."""
+    return tuple(entry.id for entry in _ENTRIES)
+
+
+def has_engine(name: str) -> bool:
+    """True when *name* is a registered engine id."""
+    return any(entry.id == name for entry in _ENTRIES)
 
 
 def _get_entry(name: str) -> EngineEntry:

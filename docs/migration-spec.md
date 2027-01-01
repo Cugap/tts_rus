@@ -82,6 +82,8 @@ SAPI** (`sapi`).
 ### 2.1. Контракт (`app/engines/base.py`)
 
 - `Engine` — структурный `typing.Protocol` (без наследования):
+  - `id: str`, `device: str` — идентификатор движка и устройство (пишутся в
+    манифест)
   - `capabilities: EngineCapabilities`
   - `voices() -> list[Voice]` (может быть динамическим — у edge)
   - `synthesize(text: str, out_path: Path) -> None` — пишет готовый mp3 в
@@ -231,9 +233,10 @@ RAM, без NVIDIA GPU. Бюджет «2–3 ч на книгу» формаль
   теста было некорректной формой); edge plain — 2/4 (за́мок верно, замо́к
   неверно).
 - Замечания: edge читает латинскую «V» («Истваан V») как «Ви» — нужна
-  нормализация римских цифр (известное ограничение, §8); voicy-выход не
-  нормализуется по громкости (в проде локальные движки идут через trim /
-  normalize).
+  нормализация римских цифр (известное ограничение, §9); сырые сэмплы voicy
+  в A/B не нормализовались по громкости (в приложении WAV-ответ voicy
+  проходит тот же trim/normalize через `audio.wav_to_mp3`, что и локальные
+  движки).
 - Артефакты: ветка `prototype/ab-listening` (`kit/`, `mapping.json`,
   `verdict.md`, `results/listener_1.json`, `notes.md`).
 
@@ -337,6 +340,15 @@ RAM, без NVIDIA GPU. Бюджет «2–3 ч на книгу» формаль
   ограничение, отдельная задача.
 - RUAccent в voicy падает на фразе >512 токенов (фраза без ударений) —
   известное ограничение voicy.
+- `speed` сейчас применяется только edge-tts (SSML `<prosody rate>`); Silero
+  и qwen3tts принимают и сохраняют поле `speed` (API/UI/`EngineRequest`), но
+  не применяют его к синтезу — аудио-тайм-стретчинг не выполняется.
+- `GET /engines` для `qwen3tts` делает живой `GET /v1/voices` voicy с
+  коротким таймаутом (`voicy_voices_timeout_s`, 3 с): в худшем случае первый
+  вызов или зависший сервис добавляет до ~3 с. Результат кэшируется
+  (`voicy_voices_cache_s`), после ошибки действует cool-down
+  (`voicy_voices_retry_s`), при недоступности — статический fallback
+  (`turgenev`, `dostoevsky`); health-проб нет.
 - Мерж веток карты в `main` — делает исполнитель при миграции; ветки карты:
   `research/qwen3-tts-cpu`, `research/silero-v5`, `task/qwen3-tts-rtf-bench`,
   `prototype/ab-listening`, `arch/engine-layer`, `arch/python-refactor`,

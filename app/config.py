@@ -1,6 +1,8 @@
 from pathlib import Path
 from pydantic_settings import BaseSettings
 
+from app.audio_dsp import DEFAULT_TRIM_THRESHOLD_DB
+
 
 class Settings(BaseSettings):
     base_dir: Path = Path(__file__).resolve().parent.parent
@@ -27,7 +29,7 @@ class Settings(BaseSettings):
     # Audio post-processing
     audio_normalize_peak: bool = True   # Нормализация пиковой громкости
     audio_trim_silence: bool = True     # Обрезка тишины в начале/конце
-    audio_trim_threshold_db: float = -40.0  # Порог тишины в dB
+    audio_trim_threshold_db: float = DEFAULT_TRIM_THRESHOLD_DB  # Порог тишины в dB
 
     # Edge TTS Settings (Microsoft Neural voices via edge-tts)
     edge_voice: str = "ru-RU-DmitryNeural"  # Dmitry works reliably

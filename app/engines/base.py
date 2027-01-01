@@ -27,6 +27,19 @@ class Voice:
     name: str
 
 
+# Request/UI default-speaker values (the job form defaults speaker to "0").
+DEFAULT_VOICE_ALIASES = frozenset({"", "default", "0"})
+
+
+def is_default_voice(value: str | None) -> bool:
+    """True when *value* means "engine default voice".
+
+    ``None``, empty/whitespace strings, ``"default"`` and the UI form default
+    ``"0"`` (case-insensitive) all select the engine's default speaker.
+    """
+    return value is None or value.strip().lower() in DEFAULT_VOICE_ALIASES
+
+
 @dataclass
 class EngineRequest:
     """Per-job engine configuration passed to the registry factory."""
@@ -51,6 +64,8 @@ class EngineUnavailable(Exception):
 class Engine(Protocol):
     """Structural contract implemented by every TTS engine adapter."""
 
+    id: str
+    device: str
     capabilities: EngineCapabilities
 
     def voices(self) -> list[Voice]:

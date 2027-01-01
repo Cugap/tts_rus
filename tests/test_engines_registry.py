@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from dataclasses import FrozenInstanceError
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -18,29 +19,11 @@ from app.engines import (
     resolve_auto,
 )
 from app.engines import edge as edge_mod
-from app.engines import qwen3tts as qwen_mod
-from app.engines import silero as silero_mod
+from app.engines.registry import has_engine, known_engine_ids
+from conftest import LEGACY_ENGINE_IDS, patch_engines
 
-_ENGINE_MODULES = {
-    "silero": (silero_mod, "SileroEngine"),
-    "edge": (edge_mod, "EdgeEngine"),
-    "qwen3tts": (qwen_mod, "Qwen3TTSEngine"),
-}
-
-# Legacy engine ids removed in #15 — assembled from parts so the repo-wide
-# removal grep stays clean.
-LEGACY_ENGINE_IDS = ("xt" + "ts", "hf_" + "vits" + "_local", "sa" + "pi")
-
-
-@pytest.fixture(autouse=True)
-def _offline_voicy(monkeypatch) -> None:
-    """Never touch the live voicy server from registry tests."""
-    def _offline(*args, **kwargs):
-        raise OSError("voicy offline")
-
-    monkeypatch.setattr(qwen_mod, "urlopen", _offline)
-    monkeypatch.setattr(qwen_mod, "_VOICES_CACHE", None)
-    monkeypatch.setattr(qwen_mod, "_VOICES_FAILED_AT", None)
+# Never touch the live voicy server from registry tests.
+pytestmark = pytest.mark.usefixtures("offline_voicy")
 
 
 _CAPABILITY_FIELDS = {
@@ -55,12 +38,15 @@ _CAPABILITY_FIELDS = {
 }
 
 
-def _patch_engines(monkeypatch, available: set[str], failing: set[str] | None = None) -> None:
+def _patch_engines(
+    monkeypatch, available: set[str], failing: set[str] | None = None
+) -> None:
     failing = failing or set()
 
-    def make_factory(engine_id: str):
+    def make_factory(engine_id: str) -> type:
         class FakeEngine:
             id = engine_id
+            device = "cpu"
 
             def __init__(self, request: EngineRequest) -> None:
                 if engine_id in failing:
@@ -68,13 +54,15 @@ def _patch_engines(monkeypatch, available: set[str], failing: set[str] | None = 
 
         return FakeEngine
 
-    for engine_id, (module, class_name) in _ENGINE_MODULES.items():
-        monkeypatch.setattr(
-            module,
-            "available",
-            lambda engine_id=engine_id: engine_id in available,
-        )
-        monkeypatch.setattr(module, class_name, make_factory(engine_id))
+    engine_ids = ("silero", "edge", "qwen3tts")
+    factories: dict[str, Any] = {
+        engine_id: make_factory(engine_id) for engine_id in engine_ids
+    }
+    patch_engines(
+        monkeypatch,
+        available={engine_id: engine_id in available for engine_id in engine_ids},
+        factories=factories,
+    )
 
 
 # ── Base contract ────────────────────────────────────────────────────────────
@@ -186,7 +174,7 @@ def test_list_engines_capabilities_match_spec(monkeypatch) -> None:
 
 
 def test_create_returns_adapter_implementing_protocol(monkeypatch) -> None:
-    monkeypatch.setattr(edge_mod, "available", lambda: True)
+    patch_engines(monkeypatch, available={"edge": True})
     monkeypatch.setattr(edge_mod, "edge_available_voices", lambda: [])
 
     engine = create("edge", EngineRequest(voice="ru-RU-DmitryNeural", use_gpu=False))
@@ -202,8 +190,16 @@ def test_create_unknown_engine_raises() -> None:
         create("does_not_exist", EngineRequest())
 
 
+def test_known_engine_ids_and_has_engine() -> None:
+    assert known_engine_ids() == ("silero", "edge", "qwen3tts")
+    for engine_id in known_engine_ids():
+        assert has_engine(engine_id) is True
+    for removed_id in (*LEGACY_ENGINE_IDS, "does_not_exist"):
+        assert has_engine(removed_id) is False
+
+
 def test_create_explicitly_unavailable_engine_raises(monkeypatch) -> None:
-    monkeypatch.setattr(silero_mod, "available", lambda: False)
+    patch_engines(monkeypatch, available={"silero": False})
 
     with pytest.raises(RuntimeError, match="silero"):
         create("silero", EngineRequest(use_gpu=False))

@@ -19,9 +19,8 @@ from app.engines import (
     create,
     list_engines,
 )
-from app.engines import edge as edge_mod
 from app.engines import qwen3tts as qwen_mod
-from app.engines import silero as silero_mod
+from conftest import is_mp3_bytes, patch_engines
 
 LIVE_VOICES_PAYLOAD = {
     "object": "list",
@@ -49,15 +48,6 @@ def _wav_bytes(duration_s: float = 0.2, sample_rate: int = 24000) -> bytes:
     return buf.getvalue()
 
 
-def _is_mp3(data: bytes) -> bool:
-    return (
-        len(data) > 4
-        and data[0] == 0xFF
-        and (data[1] & 0xE0) == 0xE0
-        and not data.startswith(b"RIFF")
-    )
-
-
 class _FakeResponse:
     def __init__(self, body: bytes, status: int = 200) -> None:
         self._body = body
@@ -80,15 +70,7 @@ def _offline_urlopen(request: Request, timeout: float | None = None):
 @pytest.fixture(autouse=True)
 def _reset_voicy_cache(monkeypatch):
     """Keep the voice-list cache isolated between tests."""
-    monkeypatch.setattr(qwen_mod, "_VOICES_CACHE", None)
-    monkeypatch.setattr(qwen_mod, "_VOICES_CACHE_AT", 0.0)
-    monkeypatch.setattr(qwen_mod, "_VOICES_FAILED_AT", None)
-
-
-@pytest.fixture
-def offline_voicy(monkeypatch):
-    monkeypatch.setattr(qwen_mod, "urlopen", _offline_urlopen)
-    return qwen_mod
+    monkeypatch.setattr(qwen_mod, "_VOICE_CACHE", qwen_mod._make_voice_cache())
 
 
 # ── Registry & capabilities ──────────────────────────────────────────────────
@@ -123,9 +105,10 @@ def test_create_qwen3tts_returns_engine_implementing_protocol() -> None:
 def test_resolve_auto_never_picks_qwen3tts(monkeypatch) -> None:
     from app.engines import resolve_auto
 
-    for module in (silero_mod, edge_mod):
-        monkeypatch.setattr(module, "available", lambda: False)
-    monkeypatch.setattr(qwen_mod, "available", lambda: True)
+    patch_engines(
+        monkeypatch,
+        available={"silero": False, "edge": False, "qwen3tts": True},
+    )
 
     with pytest.raises(RuntimeError, match="No TTS engine"):
         resolve_auto(EngineRequest(voice="default", use_gpu=False))
@@ -167,7 +150,7 @@ def test_qwen3tts_synthesize_posts_raw_text_and_writes_real_mp3(
         "response_format": "wav",
     }
     assert captured["timeout"] == 600.0
-    assert _is_mp3(out_path.read_bytes())
+    assert is_mp3_bytes(out_path.read_bytes())
     assert not list(tmp_path.glob("*.wav"))
 
 
@@ -320,6 +303,23 @@ def test_qwen3tts_voices_real_unreachable_port_falls_back(monkeypatch) -> None:
     assert [v.id for v in voices] == ["turgenev", "dostoevsky"]
 
 
+def test_qwen3tts_voices_success_is_cached(monkeypatch) -> None:
+    calls = 0
+
+    def fake_urlopen(request: Request, timeout: float | None = None) -> _FakeResponse:
+        nonlocal calls
+        calls += 1
+        return _FakeResponse(json.dumps(LIVE_VOICES_PAYLOAD).encode("utf-8"))
+
+    monkeypatch.setattr(qwen_mod, "urlopen", fake_urlopen)
+    monkeypatch.setattr(qwen_mod.settings, "voicy_url", "http://voicy.test:8080")
+    monkeypatch.setattr(qwen_mod.settings, "voicy_voices_cache_s", 60.0)
+
+    assert [v.id for v in qwen_mod.voices()] == ["turgenev", "dostoevsky"]
+    assert [v.id for v in qwen_mod.voices()] == ["turgenev", "dostoevsky"]
+    assert calls == 1
+
+
 def test_qwen3tts_voices_failure_is_cached_to_avoid_hammering(monkeypatch) -> None:
     calls = 0
 
@@ -428,7 +428,7 @@ def test_runner_pauses_on_voicy_outage_and_resumes_from_current_chunk(
     assert inputs[0] != inputs[1]
     job_output_dir = Path(done["output_dir"])
     for entry in done["meta"]["files"]:
-        assert _is_mp3((job_output_dir / entry["file"]).read_bytes())
+        assert is_mp3_bytes((job_output_dir / entry["file"]).read_bytes())
 
 
 def test_runner_paused_before_first_chunk_resumes_requested_qwen3tts(
@@ -536,4 +536,4 @@ def test_runner_paused_before_first_chunk_resumes_requested_qwen3tts(
     assert state["posts"] == 1
     job_output_dir = Path(done["output_dir"])
     for entry in done["meta"]["files"]:
-        assert _is_mp3((job_output_dir / entry["file"]).read_bytes())
+        assert is_mp3_bytes((job_output_dir / entry["file"]).read_bytes())

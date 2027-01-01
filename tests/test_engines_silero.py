@@ -14,8 +14,8 @@ from app import main
 from app import text_processing as tp
 from app.engines import Engine, EngineRequest, create, list_engines, resolve_auto
 from app.engines import edge as edge_mod
-from app.engines import qwen3tts as qwen_mod
 from app.engines import silero as silero_mod
+from conftest import is_mp3_bytes, patch_engines
 
 EXPECTED_VOICES = ["aidar", "baya", "kseniya", "eugene", "xenia"]
 
@@ -30,17 +30,8 @@ RUACCENT_PAIR_OUTPUT = (
 )
 _VOWELS = "аеёиоуыэюя"
 
-
-@pytest.fixture(autouse=True)
-def _offline_voicy(monkeypatch) -> None:
-    """Never touch the live voicy server from Silero tests (/engines lists it)."""
-
-    def _offline(*args, **kwargs):
-        raise OSError("voicy offline")
-
-    monkeypatch.setattr(qwen_mod, "urlopen", _offline)
-    monkeypatch.setattr(qwen_mod, "_VOICES_CACHE", None)
-    monkeypatch.setattr(qwen_mod, "_VOICES_FAILED_AT", None)
+# Never touch the live voicy server from Silero tests (/engines lists it).
+pytestmark = pytest.mark.usefixtures("offline_voicy")
 
 
 def _stressed_vowel_index(word: str) -> int:
@@ -48,12 +39,6 @@ def _stressed_vowel_index(word: str) -> int:
     assert word.count("+") == 1
     before = word.split("+", 1)[0].lower()
     return sum(before.count(v) for v in _VOWELS)
-
-
-def _is_mp3_bytes(data: bytes) -> bool:
-    return len(data) > 4 and not data.startswith(b"RIFF") and (
-        data.startswith(b"ID3") or (data[0] == 0xFF and (data[1] & 0xE0) == 0xE0)
-    )
 
 
 def _install_fake_model(monkeypatch, apply_tts=None, device: str = "cpu"):
@@ -161,26 +146,23 @@ def test_engines_endpoint_lists_silero_without_torch_or_model(
     assert [s["id"] for s in data["silero"]["speakers"]] == EXPECTED_VOICES
 
 
-def test_auto_prefers_silero_when_available(tmp_path: Path, monkeypatch) -> None:
-    model = tmp_path / "v5_6_ru.pt"
-    model.write_bytes(b"fake model")
-    monkeypatch.setattr(silero_mod.settings, "silero_model_path", model)
-    monkeypatch.setattr(silero_mod, "_import_torch", lambda: object())
-
+def test_auto_prefers_silero_when_available(monkeypatch) -> None:
     created: list[EngineRequest] = []
 
     class FakeSilero:
         id = "silero"
+        device = "cpu"
 
         def __init__(self, request: EngineRequest) -> None:
             created.append(request)
 
-    monkeypatch.setattr(silero_mod, "SileroEngine", FakeSilero)
-    monkeypatch.setattr(edge_mod, "available", lambda: True)
-    monkeypatch.setattr(
-        edge_mod,
-        "EdgeEngine",
-        lambda request: (_ for _ in ()).throw(AssertionError("edge must not be chosen")),
+    def _unexpected_edge(request: EngineRequest):
+        raise AssertionError("edge must not be chosen")
+
+    patch_engines(
+        monkeypatch,
+        available={"silero": True, "edge": True},
+        factories={"silero": FakeSilero, "edge": _unexpected_edge},
     )
 
     engine = resolve_auto(EngineRequest(voice="0", use_gpu=False))
@@ -190,20 +172,19 @@ def test_auto_prefers_silero_when_available(tmp_path: Path, monkeypatch) -> None
     assert created[0].voice == "0"
 
 
-def test_auto_falls_back_to_edge_when_silero_unavailable(
-    tmp_path: Path, monkeypatch
-) -> None:
-    monkeypatch.setattr(silero_mod.settings, "silero_model_path", tmp_path / "missing.pt")
-    monkeypatch.setattr(silero_mod, "_import_torch", lambda: None)
-
+def test_auto_falls_back_to_edge_when_silero_unavailable(monkeypatch) -> None:
     class FakeEdge:
         id = "edge"
+        device = "cpu"
 
         def __init__(self, request: EngineRequest) -> None:
             pass
 
-    monkeypatch.setattr(edge_mod, "available", lambda: True)
-    monkeypatch.setattr(edge_mod, "EdgeEngine", FakeEdge)
+    patch_engines(
+        monkeypatch,
+        available={"silero": False, "edge": True},
+        factories={"edge": FakeEdge},
+    )
 
     engine = resolve_auto(EngineRequest(use_gpu=False))
 
@@ -245,6 +226,29 @@ def test_prepare_text_marks_zamok_homographs_for_silero(monkeypatch) -> None:
     assert len(zamka) == 1
     assert zamka[0] in {"замк+а", "зам+ка"}
     assert _stressed_vowel_index(zamka[0]) == 1
+
+
+def test_prepare_text_real_ruaccent_marks_zamok_homographs(monkeypatch) -> None:
+    """Real ruaccent (no mock) resolves the за́мок/замо́к homograph pair."""
+    monkeypatch.setattr(tp, "_accentizer", None)
+    if not tp.get_accentizer():
+        pytest.skip("ruaccent is not available")
+
+    raw_normalized = tp.normalize_text(PAIR_SENTENCE)
+    assert raw_normalized != PAIR_SENTENCE
+    normalized = silero_mod.convert_stress_marks(raw_normalized)
+    prepared = silero_mod.prepare_text(PAIR_SENTENCE)
+
+    assert "\u0301" not in prepared
+    for text in (normalized, prepared):
+        words = [word.strip(".,!?;:—") for word in text.split()]
+        assert "з+амок" in words
+        assert "зам+ок" in words
+        assert "з+амке" in words
+        zamka = [word for word in words if word.replace("+", "") == "замка"]
+        assert len(zamka) == 1
+        assert zamka[0] in {"замк+а", "зам+ка"}
+        assert _stressed_vowel_index(zamka[0]) == 1
 
 
 def test_prepare_text_converts_explicit_u0301(monkeypatch) -> None:
@@ -333,7 +337,7 @@ def test_synthesize_passes_prepared_text_and_writes_mp3(
     assert "зам+ок" in words
     assert "з+амке" in words
     assert any(word in {"замк+а", "зам+ка"} for word in words)
-    assert _is_mp3_bytes(out_path.read_bytes())
+    assert is_mp3_bytes(out_path.read_bytes())
     assert not list(tmp_path.glob("*.wav"))
 
 
@@ -350,7 +354,7 @@ def test_synthesize_passes_requested_voice_to_model(
     assert [(speaker, rate) for _, speaker, rate in model.calls] == [
         ("baya", 48000)
     ]
-    assert _is_mp3_bytes(out_path.read_bytes())
+    assert is_mp3_bytes(out_path.read_bytes())
 
 
 def test_synthesize_long_text_splits_at_700_and_concatenates_audio(
@@ -395,7 +399,7 @@ def test_synthesize_long_text_splits_at_700_and_concatenates_audio(
     assert captured["frames"] > max(len(sent) * 10 for sent, _, _ in model.calls)
     assert captured["rate"] == 48000
     assert captured["channels"] == 1
-    assert _is_mp3_bytes(out_path.read_bytes())
+    assert is_mp3_bytes(out_path.read_bytes())
     assert not list(tmp_path.glob("*.wav"))
 
 
@@ -502,7 +506,11 @@ def test_runner_auto_uses_silero_and_writes_valid_mp3_chunks(
     monkeypatch.setattr(settings, "output_dir", output_dir)
     monkeypatch.setattr(settings, "concat_enabled", False)
     monkeypatch.setattr(tp, "get_accentizer", lambda: False)
-    monkeypatch.setattr(silero_mod, "available", lambda: True)
+    patch_engines(
+        monkeypatch,
+        available={"silero": True, "edge": False},
+        factories={"silero": silero_mod.SileroEngine},
+    )
     monkeypatch.setattr(
         job_runner,
         "wait_exponential",
@@ -548,7 +556,7 @@ def test_runner_auto_uses_silero_and_writes_valid_mp3_chunks(
     assert {speaker for _, speaker, _ in model.calls} == {"aidar"}
     for entry in job["meta"]["files"]:
         data = (output_dir / entry["file"]).read_bytes()
-        assert _is_mp3_bytes(data)
+        assert is_mp3_bytes(data)
     assert not list(output_dir.glob("*.tmp.mp3"))
     assert not list(output_dir.glob("*.wav"))
 
@@ -574,7 +582,7 @@ def test_silero_real_model_smoke(tmp_path: Path) -> None:
 
     data = out_path.read_bytes()
     assert len(data) > 2000
-    assert _is_mp3_bytes(data)
+    assert is_mp3_bytes(data)
     assert not data.startswith(b"RIFF")
     assert not list(tmp_path.glob("*.wav"))
 

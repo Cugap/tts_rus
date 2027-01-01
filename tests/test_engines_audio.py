@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from app.engines.audio import encode_mp3, postprocess_wav, wav_to_mp3
+from conftest import is_mp3_bytes
 
 
 def _write_wav(path: Path, samples: list[int], sample_rate: int = 22050) -> None:
@@ -26,11 +27,6 @@ def _sine(samples: int, amplitude: int, sample_rate: int = 22050, freq: float = 
         int(amplitude * math.sin(2 * math.pi * freq * i / sample_rate))
         for i in range(samples)
     ]
-
-
-def _is_mp3_bytes(data: bytes) -> bool:
-    # MPEG audio frame sync: 11 set bits at the start of the stream.
-    return len(data) > 4 and data[0] == 0xFF and (data[1] & 0xE0) == 0xE0 and not data.startswith(b"RIFF")
 
 
 def _wav_peak(path: Path) -> tuple[int, int]:
@@ -69,7 +65,7 @@ def test_encode_mp3_writes_real_mp3_and_removes_wav(tmp_path: Path) -> None:
 
     assert mp3_path.exists()
     data = mp3_path.read_bytes()
-    assert _is_mp3_bytes(data)
+    assert is_mp3_bytes(data)
     assert not wav_path.exists()
 
 
@@ -82,7 +78,7 @@ def test_wav_to_mp3_renders_real_mp3_and_cleans_temp_wav(tmp_path: Path) -> None
     wav_to_mp3(out_path, render)
 
     assert out_path.exists()
-    assert _is_mp3_bytes(out_path.read_bytes())
+    assert is_mp3_bytes(out_path.read_bytes())
     assert not list(tmp_path.glob("*.wav"))
 
 
