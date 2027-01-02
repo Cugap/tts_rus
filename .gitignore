@@ -63,8 +63,7 @@ jobs.db
 jobs.db-journal
 
 # Models and heavy data
-tts_ru_free_hf_vits_high_multispeaker/
-xtts_models/
+models/
 speakers/*
 !speakers/default_speaker.wav
 

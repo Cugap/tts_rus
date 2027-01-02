@@ -5,17 +5,61 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from app import main
+from app.engines import edge as edge_mod
+from conftest import LEGACY_ENGINE_IDS, LEGACY_EXTRA_KEY, LEGACY_HTML_TOKENS
 
 
-def test_engines_endpoint_lists_xtts() -> None:
+def test_engines_endpoint_lists_registered_engines(
+    monkeypatch, offline_voicy
+) -> None:
+    # Avoid live voice-list fetches in tests; fall back to static lists.
+    monkeypatch.setattr(edge_mod, "edge_available_voices", lambda: [])
+
     with TestClient(main.app) as client:
         response = client.get("/engines")
     assert response.status_code == 200
     engines = response.json()
-    assert "xtts" in engines
-    assert engines["xtts"]["name"] == "XTTS v2 (Клонирование голоса)"
-    assert "hf_vits_local" in engines
-    assert "sapi" in engines
+    assert list(engines) == ["silero", "edge", "qwen3tts"]
+    for legacy_id in LEGACY_ENGINE_IDS:
+        assert legacy_id not in engines
+    assert engines["silero"]["name"] == "Silero v5_6_ru"
+    assert engines["qwen3tts"]["name"] == "Qwen3-TTS (voicy)"
+    assert engines["edge"]["name"] == "Edge TTS (Microsoft Neural)"
+
+    expected_caps = {
+        "max_chars",
+        "streaming",
+        "stress_marks",
+        "cloning",
+        "needs_gpu",
+        "supports_gpu",
+        "license",
+        "owns_retry",
+    }
+    for engine_id, entry in engines.items():
+        # /engines exposes name, capabilities and speakers only.
+        assert set(entry) == {"name", "capabilities", "speakers"}, engine_id
+        assert set(entry["capabilities"]) == expected_caps, engine_id
+        assert entry["speakers"], engine_id
+        assert LEGACY_EXTRA_KEY not in entry, engine_id
+    assert engines["silero"]["capabilities"]["max_chars"] == 700
+    assert len(engines["silero"]["speakers"]) == 5
+    assert engines["qwen3tts"]["capabilities"]["cloning"] is True
+    assert engines["edge"]["capabilities"]["owns_retry"] is True
+
+
+def test_index_html_gpu_toggle_uses_supports_gpu_capability() -> None:
+    with TestClient(main.app) as client:
+        response = client.get("/")
+    assert response.status_code == 200
+    html = response.text
+    lowered = html.lower()
+
+    # The GPU toggle is driven by the /engines capability, not a hardcoded id set.
+    assert "supports_gpu" in html
+    assert "gpuEngines" not in html
+    for legacy_token in LEGACY_HTML_TOKENS:
+        assert legacy_token not in lowered, legacy_token
 
 
 def test_validate_book_endpoint_accepts_sample() -> None:

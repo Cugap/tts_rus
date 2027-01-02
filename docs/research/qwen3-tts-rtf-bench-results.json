@@ -1,0 +1,194 @@
+{
+  "date": "2027-01-01",
+  "issue": 5,
+  "hardware": {
+    "cpu": "AMD Ryzen AI MAX+ 395 w/ Radeon 8060S",
+    "cores_physical": 16,
+    "threads": 32,
+    "ram_gib": 107,
+    "nvidia_gpu": false,
+    "igpu": "AMD Radeon 8060S (Vulkan RADV STRIX_HALO)",
+    "kernel": "Linux 7.0.0-56-generic"
+  },
+  "runtime": {
+    "tool": "voicy v1.11.0 (olluorg/voicy, release voicy-linux-x64)",
+    "runtime": "llama.cpp + onnxruntime, Rust, no Python/torch",
+    "device_flag": "--cpu (FORCE_CPU)",
+    "engine": "qwen3-tts",
+    "model": "sknyazev/qwen3-tts-12hz-1.7b-ru-stress-gguf (Qwen3-TTS-12Hz-1.7B-Base + LoRA v3) (q5_k)",
+    "stress_marks": true,
+    "voice": "turgenev (118 wpm)",
+    "setup_download_gb": 4.5,
+    "setup_seconds": 1541,
+    "cache_size_gb": 4.7,
+    "first_warm_seconds": 13
+  },
+  "text": {
+    "file": "book_example/smoke_short.txt",
+    "chars": 6000,
+    "words": 832,
+    "chunk_size_limit": 2500,
+    "chunks_chars": [
+      1687,
+      2439,
+      1798
+    ]
+  },
+  "run_1_full": {
+    "note": "During this run the machine was under extraneous load: Steam/Wine game ~6 cores, flash_serve container 68 GB RSS, load average 26-38, memory pressure avg300 ~17%.",
+    "voice": "turgenev",
+    "chunks": 3,
+    "total_chars": 6000,
+    "total_audio_seconds": 397.0,
+    "total_audio_minutes": 6.62,
+    "total_gen_seconds": 871.8,
+    "rtf": 2.196,
+    "peak_rss_mib_sampled": 3195.7,
+    "per_chunk": [
+      {
+        "chunk": 1,
+        "chars": 1687,
+        "gen_seconds": 155.48,
+        "audio_seconds": 110.32,
+        "rtf": 1.409
+      },
+      {
+        "chunk": 2,
+        "chars": 2439,
+        "gen_seconds": 347.01,
+        "audio_seconds": 167.76,
+        "rtf": 2.069
+      },
+      {
+        "chunk": 3,
+        "chars": 1798,
+        "gen_seconds": 369.32,
+        "audio_seconds": 118.88,
+        "rtf": 3.107
+      }
+    ],
+    "book_projections_hours": {
+      "8h_audio": 17.6,
+      "10h_audio": 22.0,
+      "12h_audio": 26.4
+    },
+    "vmhwm_mib": 3195.7
+  },
+  "run_2_repeat_chunk_1": {
+    "note": "Memory pressure 0; game still using ~6 cores. Same text/voice as chunk 1 of run 1; audio duration differs because TTS sampling is stochastic without fixed seed.",
+    "voice": "turgenev",
+    "chunks": 1,
+    "total_chars": 1687,
+    "total_audio_seconds": 129.7,
+    "total_audio_minutes": 2.16,
+    "total_gen_seconds": 147.8,
+    "rtf": 1.139,
+    "peak_rss_mib_sampled": 3212.1,
+    "per_chunk": [
+      {
+        "chunk": 1,
+        "chars": 1687,
+        "gen_seconds": 147.76,
+        "audio_seconds": 129.68,
+        "rtf": 1.139
+      }
+    ],
+    "book_projections_hours": {
+      "8h_audio": 9.1,
+      "10h_audio": 11.4,
+      "12h_audio": 13.7
+    },
+    "vmhwm_mib": 3212.1
+  },
+  "verdict": "Qwen3-TTS on the Radeon 8060S iGPU via Vulkan (voicy, GGUF q5_k) on clean machine: RTF 0.49 (0.510/0.487/0.488) => 3.9-5.9 h for 8-12 h of audio; peak RSS 2.8 GiB. That is 1.36x faster than CPU on the same machine (RTF 0.67, 5.4-8.1 h/book). Neither fits the original 2-3 h/book budget (needs RTF <= 0.17-0.38), but owner considers the time acceptable (quality is the deciding factor). Under extraneous load CPU degraded to RTF 2.20; Vulkan not tested under load. Vulkan/iGPU is the fastest local path on this machine; usable as the GPU-mode candidate.",
+  "side_observations": [
+    "voicy ggml_vulkan detects AMD Radeon 8060S iGPU (RADV STRIX_HALO, unified memory); --cpu forced CPU backend.",
+    "One RUAccent stress-marking call failed on chunk 2: ONNX Runtime error 'BroadcastIterator ... 512 by 588' (phrase >512 tokens) — that phrase was left without stress marks."
+  ],
+  "run_3_idle_full": {
+    "note": "Clean machine: game closed, load average 0.78, memory pressure 0, CPU pressure 0. Same text/voice/chunks as run 1.",
+    "voice": "turgenev",
+    "chunks": 3,
+    "total_chars": 6000,
+    "total_audio_seconds": 421.1,
+    "total_audio_minutes": 7.02,
+    "total_gen_seconds": 283.2,
+    "rtf": 0.673,
+    "peak_rss_mib_sampled": 3192.4,
+    "per_chunk": [
+      {
+        "chunk": 1,
+        "chars": 1687,
+        "gen_seconds": 89.81,
+        "audio_seconds": 134.32,
+        "rtf": 0.669
+      },
+      {
+        "chunk": 2,
+        "chars": 2439,
+        "gen_seconds": 119.4,
+        "audio_seconds": 177.52,
+        "rtf": 0.673
+      },
+      {
+        "chunk": 3,
+        "chars": 1798,
+        "gen_seconds": 74.04,
+        "audio_seconds": 109.28,
+        "rtf": 0.678
+      }
+    ],
+    "book_projections_hours": {
+      "8h_audio": 5.4,
+      "10h_audio": 6.7,
+      "12h_audio": 8.1
+    },
+    "vmhwm_mib": 3192.4
+  },
+  "run_4_vulkan_idle_full": {
+    "note": "Vulkan iGPU (Radeon 8060S) via voicy without --cpu (status device=vulkan). Clean machine: no game, load average 0.78 before run, memory pressure 0. Same text/voice/chunks as runs 1 and 3. peak_vmhwm_mib 2786.4; system MemAvailable delta during synthesis 94.9 MiB (server already had models loaded before baseline).",
+    "voice": "turgenev",
+    "chunks": 3,
+    "total_chars": 6000,
+    "total_audio_seconds": 395.0,
+    "total_audio_minutes": 6.58,
+    "total_gen_seconds": 194.9,
+    "rtf": 0.493,
+    "peak_rss_mib_sampled": 2786.4,
+    "per_chunk": [
+      {
+        "chunk": 1,
+        "chars": 1687,
+        "gen_seconds": 52.01,
+        "audio_seconds": 102.0,
+        "rtf": 0.51
+      },
+      {
+        "chunk": 2,
+        "chars": 2439,
+        "gen_seconds": 87.79,
+        "audio_seconds": 180.16,
+        "rtf": 0.487
+      },
+      {
+        "chunk": 3,
+        "chars": 1798,
+        "gen_seconds": 55.12,
+        "audio_seconds": 112.88,
+        "rtf": 0.488
+      }
+    ],
+    "book_projections_hours": {
+      "8h_audio": 3.9,
+      "10h_audio": 4.9,
+      "12h_audio": 5.9
+    },
+    "vmhwm_mib": 2786.4,
+    "mem_sampler": {
+      "base_avail_kb": 79190736,
+      "min_avail_kb": 79093520,
+      "peak_system_mem_delta_mib": 94.9,
+      "peak_vmhwm_mib": 2786.4
+    }
+  }
+}

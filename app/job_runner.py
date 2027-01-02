@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import json
 import queue as _queue_module
-import re
 import shutil
 import subprocess
 import threading
@@ -14,22 +13,47 @@ from queue import Queue
 from loguru import logger
 from tenacity import (
     retry,
+    retry_if_exception,
     stop_after_attempt,
     wait_exponential,
-    retry_if_exception_type,
 )
 
 from app.config import settings
+from app.engines import EngineRequest, EngineUnavailable
+from app.engines.registry import create, has_engine, resolve_auto
 from app.models import JobStatus, JobPayload, ShutdownRequested
 from app.storage import get_job, insert_job, update_job
-from app.text_processing import (
-    load_chapters,
-    split_text_safely,
-    normalize_text,
-    normalize_text_for_xtts,
-    normalize_text_no_accents,
-)
-from app.tts_engine import EdgeCircuitUnavailable, TTSEngine
+from app.text_processing import load_chapters, split_text_safely
+
+
+def _retryable_exception(exc: BaseException) -> bool:
+    """EngineUnavailable is transient — pause the job instead of retrying."""
+    return not isinstance(exc, EngineUnavailable)
+
+
+def _normalize_engine_name(engine_name: str) -> str:
+    """Fall back to ``auto`` for engine ids that are no longer registered.
+
+    Old jobs.db files may store engine ids removed in #15 (or any unknown id).
+    They must still resume: fall back to ``auto`` with a warning; existing
+    chunks regenerate once because text hashes no longer match (§2.4).
+    """
+    if engine_name != "auto" and not has_engine(engine_name):
+        logger.warning(
+            f"Engine '{engine_name}' is not registered — falling back to auto"
+        )
+        return "auto"
+    return engine_name
+
+
+def _chunk_filename(chapter_num: int, part_num: int, sub_part_num: int) -> str:
+    if sub_part_num:
+        return f"chapter_{chapter_num:03d}_part_{part_num:03d}_{sub_part_num:03d}.mp3"
+    return f"chapter_{chapter_num:03d}_part_{part_num:03d}.mp3"
+
+
+def _text_sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 class JobRunner:
@@ -43,7 +67,6 @@ class JobRunner:
     def submit(
         self, source_path: Path, engine: str, voice: str, speed: float,
         use_gpu: bool, concat: bool = True,
-        use_deepspeed: bool = False, low_vram: bool = False,
     ) -> str:
         job_id = str(uuid.uuid4())
         output_dir = self._allocate_output_dir(source_path.stem)
@@ -56,8 +79,9 @@ class JobRunner:
             speed=speed,
             use_gpu=use_gpu,
             concat=concat,
-            use_deepspeed=use_deepspeed,
-            low_vram=low_vram,
+            # Persist the requested engine so resume_job can restore it even
+            # when the job paused before the first chunk (no manifest yet).
+            meta={"engine": engine},
         )
 
         payload = JobPayload(
@@ -69,8 +93,6 @@ class JobRunner:
             speed=speed,
             use_gpu=use_gpu,
             concat=concat,
-            use_deepspeed=use_deepspeed,
-            low_vram=low_vram,
         )
         self._queue.put(payload)
         logger.info(f"Job {job_id} submitted and added to queue.")
@@ -114,13 +136,11 @@ class JobRunner:
             return False
 
         meta = job.get("meta", {})
-        engine_name = meta.get("engine", "auto") or "auto"
+        engine_name = _normalize_engine_name(meta.get("engine", "auto") or "auto")
         voice = job.get("voice", "default")
         speed = job.get("speed", 1.0)
         use_gpu = bool(job.get("use_gpu", True))
         concat = bool(job.get("concat", True))
-        use_deepspeed = bool(job.get("use_deepspeed", False))
-        low_vram = bool(job.get("low_vram", False))
 
         payload = JobPayload(
             job_id=job_id,
@@ -131,8 +151,6 @@ class JobRunner:
             speed=speed,
             use_gpu=use_gpu,
             concat=concat,
-            use_deepspeed=use_deepspeed,
-            low_vram=low_vram,
         )
         self._queue.put(payload)
         logger.info(f"Job {job_id} re-queued for resume "
@@ -170,10 +188,10 @@ class JobRunner:
                 else:
                     logger.info(f"Job {s.job_id} paused due to shutdown")
                     update_job(s.job_id, status=JobStatus.PAUSED, error="Server shutdown — job can be resumed")
-            except EdgeCircuitUnavailable as err:
-                # Служба Edge TTS деградировала (троттлинг/блокировка IP).
-                # Это не провал: пауза + кнопка «Возобновить» в UI — генерация
-                # продолжится по манифесту с текущего места.
+            except EngineUnavailable as err:
+                # Движок временно недоступен (троттлинг edge, незапущенный
+                # сервис и т.п.). Это не провал: пауза + кнопка «Возобновить»
+                # в UI — генерация продолжится по манифесту с текущего места.
                 logger.warning(f"Job {payload.job_id} paused: {err}")
                 update_job(payload.job_id, status=JobStatus.PAUSED, error=str(err))
             except Exception as err:  # pragma: no cover
@@ -244,19 +262,18 @@ class JobRunner:
         job_id = payload.job_id
         source_path = payload.source_path
         output_dir = payload.output_dir
-        engine_name = payload.engine
+        engine_name = _normalize_engine_name(payload.engine)
         voice = payload.voice
         speed = payload.speed
         use_gpu = payload.use_gpu
-        use_deepspeed = payload.use_deepspeed
-        low_vram = payload.low_vram
 
         # ── Load existing state for resume ────────────────────────────────
         existing_job = get_job(job_id)
         existing_meta: dict = (existing_job or {}).get("meta", {}) or {}
-        completed_files: set[str] = set()
-        for entry in existing_meta.get("files", []):
-            completed_files.add(entry["file"])
+        existing_files: list[dict] = existing_meta.get("files", []) or []
+        completed_files: set[str] = {
+            entry.get("file", "") for entry in existing_files if entry.get("file")
+        }
 
         is_resume = len(completed_files) > 0
         if is_resume:
@@ -264,10 +281,13 @@ class JobRunner:
                 f"Resuming job {job_id}: {len(completed_files)} chunks already done, "
                 f"skipping to next incomplete chunk"
             )
-            # Clean up any stale .tmp files from a previous interrupted chunk
-            for tmp_file in output_dir.glob("*.mp3.tmp"):
-                tmp_file.unlink(missing_ok=True)
-                logger.debug(f"Cleaned up stale temp file: {tmp_file.name}")
+            # Clean up any stale temp files from a previous interrupted chunk
+            # (current naming keeps the suffix: chapter_..._part_....tmp.mp3;
+            # the legacy *.mp3.tmp pattern is also cleaned up).
+            for pattern in ("*.tmp.mp3", "*.mp3.tmp"):
+                for tmp_file in output_dir.glob(pattern):
+                    tmp_file.unlink(missing_ok=True)
+                    logger.debug(f"Cleaned up stale temp file: {tmp_file.name}")
         else:
             logger.info(f"Starting job {job_id} for {source_path}")
 
@@ -277,23 +297,26 @@ class JobRunner:
         if not chapters:
             raise ValueError("Book text is empty after parsing.")
 
-        engine = TTSEngine(
-            engine=engine_name, voice=voice, speed=speed,
-            use_gpu=use_gpu, use_deepspeed=use_deepspeed, low_vram=low_vram,
+        request = EngineRequest(
+            voice=voice,
+            speed=speed,
+            use_gpu=use_gpu,
         )
-        is_xtts = engine.engine_mode == "xtts"
-        is_edge = engine.engine_mode == "edge"
+        if engine_name == "auto":
+            engine = resolve_auto(request)
+        else:
+            engine = create(engine_name, request)
+        engine_id = engine.id
 
-        # Choose chunk size per engine.
-        # Edge TTS supports up to ~3000 chars — use larger chunks
-        # to reduce request count and avoid rate limits.
-        chunk_size = (
-            settings.edge_max_chars_per_chunk if is_edge
-            else settings.max_chars_per_chunk
-        )
+        # Chunk size comes from the engine's declared capabilities. The text
+        # is passed raw: normalization (numbers/punctuation, stress marks)
+        # happens inside each engine adapter.
+        chunk_size = engine.capabilities.max_chars
 
         # Plan: list of (chapter_num, part_num, sub_part_num, raw_text)
         plan: list[tuple[int, int, int, str]] = []
+        planned_filenames: list[str] = []
+        planned_text: dict[str, str] = {}
 
         for chapter in chapters:
             chunks = split_text_safely(
@@ -301,41 +324,14 @@ class JobRunner:
             )
             for part_idx, chunk in enumerate(chunks, start=1):
                 plan.append((chapter.number, part_idx, 0, chunk))
+                filename = _chunk_filename(chapter.number, part_idx, 0)
+                planned_filenames.append(filename)
+                planned_text[filename] = chunk
 
-        # Normalize text and add pauses.
-        # XTTS: numbers only (BPE tokenizer drops stress marks) + pause hack.
-        # VITS: full normalization with ruaccent stress and ё + pause hack.
-        # Edge TTS: no stress marks, no pause hack (neural TTS handles prosody).
-        _PAUSE_MARKER_RE = re.compile(r"(?<=[.!?])\s+(?=[А-ЯA-Z])")
+        total = len(plan)
+        current_filenames = set(planned_filenames)
 
-        sub_plan: list[tuple[int, int, int, str]] = []
-        for chapter_num, part_num, _, chunk in plan:
-            if is_edge:
-                normalized = normalize_text_no_accents(chunk)
-            elif is_xtts:
-                normalized = normalize_text_for_xtts(chunk)
-                normalized = _PAUSE_MARKER_RE.sub("  ", normalized)
-            else:
-                normalized = normalize_text(chunk)
-                normalized = _PAUSE_MARKER_RE.sub("  ", normalized)
-            sub_plan.append((chapter_num, part_num, 0, normalized))
-
-        total = len(sub_plan)
-
-        # ── Build filename set for current plan (for resume integrity) ────
-        current_filenames: set[str] = set()
-        for chapter_num, part_num, sub_part_num, _ in sub_plan:
-            if sub_part_num:
-                current_filenames.add(
-                    f"chapter_{chapter_num:03d}_part_{part_num:03d}_{sub_part_num:03d}.mp3"
-                )
-            else:
-                current_filenames.add(
-                    f"chapter_{chapter_num:03d}_part_{part_num:03d}.mp3"
-                )
-
-        # Only count previously-completed files that match the current plan
-        valid_completed = completed_files & current_filenames
+        # Only count previously-completed files that match the current plan.
         stale_completed = completed_files - current_filenames
         if stale_completed:
             logger.warning(
@@ -343,24 +339,59 @@ class JobRunner:
                 f"— chunk size or splitting may have changed"
             )
 
-        done = len(valid_completed)
+        # Deduplicate existing manifest entries by filename (the latest entry
+        # wins) and keep only chunks that are still valid: the file must exist
+        # and its text hash must match the current chunk text.
+        existing_by_name: dict[str, dict] = {}
+        for entry in existing_files:
+            filename = entry.get("file", "")
+            if filename in current_filenames:
+                existing_by_name[filename] = entry
+
+        manifest_entries: dict[str, dict] = {}
+        for filename in planned_filenames:
+            entry = existing_by_name.get(filename)
+            if entry is None:
+                continue
+            out_file = output_dir / filename
+            if not out_file.exists():
+                logger.info(
+                    f"Chunk {filename} is in manifest but file is missing — regenerating"
+                )
+                continue
+            stored_hash = entry.get("text_sha256", "")
+            text_hash = _text_sha256(planned_text[filename])
+            if stored_hash and stored_hash != text_hash:
+                logger.warning(
+                    f"Text hash mismatch for {filename} — "
+                    f"regenerating (splitting may have changed)"
+                )
+                continue
+            manifest_entries[filename] = entry
+
+        done = len(manifest_entries)
 
         # Восстанавливаем прогресс при возобновлении: после
         # update_job(status=RUNNING, progress=0.0) выше UI показывал бы 0%,
         # пока не синтезируется первый новый чанк.
         if done:
-            update_job(job_id, progress=min(done / total, 1.0))
+            update_job(job_id, progress=min(done / total, 1.0) if total else 1.0)
 
-        # Build manifest from existing state (resume) or fresh
-        # Strip stale entries — only keep valid ones
-        existing_files = existing_meta.get("files", [])
+        def ordered_manifest_files() -> list[dict]:
+            # Plan order (chapter, part, sub_part) — concat relies on it.
+            return [
+                manifest_entries[name]
+                for name in planned_filenames
+                if name in manifest_entries
+            ]
+
         manifest: dict = {
-            "engine": getattr(engine, "engine_mode", "unknown"),
-            "device": getattr(engine, "device", "cpu"),
+            "engine": engine_id,
+            "device": engine.device,
             "speaker": voice,
             "chunk_size": chunk_size,
             "chapters": existing_meta.get("chapters", []),
-            "files": [f for f in existing_files if f.get("file", "") in valid_completed],
+            "files": ordered_manifest_files(),
         }
 
         # Verify stored chunk_size matches (warn if resume with different size)
@@ -378,78 +409,55 @@ class JobRunner:
                     {"number": chapter.number, "title": chapter.title}
                 )
 
-        # Edge has its own 10-attempt retry loop (with backoff, voice rotation
-        # and cool-downs) inside TTSEngine — re-running that whole loop here
-        # only multiplies the request storm against Microsoft (up to ~90
-        # connections per chunk) and worsens IP throttling. One outer attempt
-        # for edge; other engines keep the original 3.
-        outer_attempts = 1 if is_edge else 3
+        # Engines with owns_retry=True (edge) run their own retry/backoff
+        # loop — re-running it here would multiply the request storm against
+        # the service. Other engines get one generic 3-attempt retry.
+        # EngineUnavailable is never retried: the job is paused instead.
+        outer_attempts = 1 if engine.capabilities.owns_retry else 3
 
         @retry(
             stop=stop_after_attempt(outer_attempts),
             wait=wait_exponential(multiplier=1, min=2, max=10),
-            retry=retry_if_exception_type(Exception),
+            retry=retry_if_exception(_retryable_exception),
             reraise=True,
         )
-        def synthesize_with_retry(chunk_text: str, out_path: Path):
-            current_max = len(chunk_text)
-            while True:
-                try:
-                    engine.synthesize_to_file(chunk_text[:current_max], out_path)
-                    break
-                except MemoryError:
-                    current_max = max(
-                        settings.min_chars_per_chunk,
-                        int(current_max * settings.memory_reduction_factor),
-                    )
-                    if current_max <= settings.min_chars_per_chunk:
-                        raise
+        def synthesize_with_retry(chunk_text: str, out_path: Path) -> None:
+            engine.synthesize(chunk_text, out_path)
 
-        for chapter_num, part_num, sub_part_num, text in sub_plan:
-            if sub_part_num:
-                filename = f"chapter_{chapter_num:03d}_part_{part_num:03d}_{sub_part_num:03d}.mp3"
-            else:
-                filename = f"chapter_{chapter_num:03d}_part_{part_num:03d}.mp3"
+        for chapter_num, part_num, sub_part_num, text in plan:
+            filename = _chunk_filename(chapter_num, part_num, sub_part_num)
             out_file = output_dir / filename
-            tmp_file = output_dir / f"{filename}.tmp"
+            # Temporary path keeps the .mp3 suffix (real MP3 is written by
+            # the engine) and is renamed atomically to the final target.
+            tmp_file = out_file.with_name(f"{out_file.stem}.tmp{out_file.suffix}")
 
             # ── Skip already-completed chunks ──────────────────────────────
-            if filename in valid_completed and out_file.exists():
-                # Verify text hash matches (detect splitting changes)
-                text_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
-                stored_hash = next(
-                    (e.get("text_sha256", "") for e in manifest["files"]
-                     if e.get("file") == filename), ""
-                )
-                if stored_hash and text_hash != stored_hash:
-                    logger.warning(
-                        f"Text hash mismatch for {filename} — "
-                        f"regenerating (splitting may have changed)"
-                    )
-                else:
-                    logger.debug(f"Skipping {filename} (already done)")
-                    continue
+            if filename in manifest_entries:
+                logger.debug(f"Skipping {filename} (already done)")
+                continue
 
             # Clean up any stale tmp file from a previous run
             tmp_file.unlink(missing_ok=True)
 
             logger.debug(f"Synthesizing {filename}...")
-            # Atomic write: synthesize to .tmp first, then rename
+            # Atomic write: synthesize to .tmp.mp3 first, then rename
             synthesize_with_retry(text, tmp_file)
-            tmp_file.rename(out_file)
+            tmp_file.replace(out_file)
 
-            done += 1
-            progress = min(done / total, 1.0)
-            text_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
             manifest_entry: dict = {
                 "chapter": chapter_num,
                 "part": part_num,
                 "file": filename,
-                "text_sha256": text_hash,
+                "text_sha256": _text_sha256(text),
             }
             if sub_part_num:
                 manifest_entry["sub_part"] = sub_part_num
-            manifest["files"].append(manifest_entry)
+            # Replace any previous entry for this filename; the ordered list
+            # is rebuilt from the plan so there are no duplicates and concat
+            # sees files in chapter/part/sub_part order.
+            manifest_entries[filename] = manifest_entry
+            manifest["files"] = ordered_manifest_files()
+            progress = min(len(manifest_entries) / total, 1.0) if total else 1.0
             update_job(job_id, progress=progress, meta=manifest)
 
             # ── Cooperative shutdown / cancel check ────────────────────────

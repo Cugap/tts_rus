@@ -5,20 +5,40 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from app import job_runner, main, text_processing
+from app.config import settings
+from app.engines import EngineCapabilities, EngineRequest, EngineUnavailable
 from app.models import JobStatus
 from app.storage import init_db
-from app.tts_engine import EdgeCircuitUnavailable
+
+
+def _edge_like_capabilities() -> EngineCapabilities:
+    return EngineCapabilities(
+        max_chars=2500,
+        streaming=False,
+        stress_marks="none",
+        cloning=False,
+        needs_gpu=False,
+        supports_gpu=False,
+        license="Microsoft Edge TTS (сервис)",
+        owns_retry=True,
+    )
 
 
 class FakeCircuitBrokenEngine:
     """Fake engine whose every synthesis hits an OPEN circuit breaker."""
 
-    def __init__(self, **kwargs):
-        self.engine_mode = "edge"  # outer_attempts=1 → no tenacity retries
-        self.device = "cpu"
+    id = "edge"
+    device = "cpu"
+    capabilities = _edge_like_capabilities()
 
-    def synthesize_to_file(self, text: str, out_path: Path) -> None:
-        raise EdgeCircuitUnavailable(
+    def __init__(self, request: EngineRequest | None = None) -> None:
+        pass
+
+    def voices(self):
+        return []
+
+    def synthesize(self, text: str, out_path: Path) -> None:
+        raise EngineUnavailable(
             "Edge TTS временно недоступен: сервис Microsoft деградировал"
         )
 
@@ -26,13 +46,18 @@ class FakeCircuitBrokenEngine:
 class FakeFlakyEngine:
     """Fake engine that fails once, then works (for FAILED → resume test)."""
 
+    id = "edge"
+    device = "cpu"
+    capabilities = _edge_like_capabilities()
     calls: int = 0
 
-    def __init__(self, **kwargs):
-        self.engine_mode = "edge"
-        self.device = "cpu"
+    def __init__(self, request: EngineRequest | None = None) -> None:
+        pass
 
-    def synthesize_to_file(self, text: str, out_path: Path) -> None:
+    def voices(self):
+        return []
+
+    def synthesize(self, text: str, out_path: Path) -> None:
         FakeFlakyEngine.calls += 1
         if FakeFlakyEngine.calls == 1:
             raise RuntimeError("boom")
@@ -48,11 +73,17 @@ def _setup(tmp_path, monkeypatch, engine_cls) -> TestClient:
 
     monkeypatch.setattr(main.settings, "db_path", db_path)
     monkeypatch.setattr(main.settings, "output_dir", output_dir)
-    monkeypatch.setattr(job_runner, "TTSEngine", engine_cls)
+    monkeypatch.setattr(main.settings, "concat_enabled", False)
+    monkeypatch.setattr(
+        job_runner, "create", lambda name, request: engine_cls(request)
+    )
+    monkeypatch.setattr(
+        job_runner, "resolve_auto", lambda request: engine_cls(request)
+    )
     monkeypatch.setattr(text_processing, "get_accentizer", lambda: False)
 
     init_db()
-    main.runner = job_runner.JobRunner()
+    monkeypatch.setattr(main, "runner", job_runner.JobRunner())
     return TestClient(main.app)
 
 
@@ -79,7 +110,7 @@ def test_circuit_open_pauses_job_not_fails(tmp_path, monkeypatch) -> None:
         res = client.post(f"/jobs/{job_id}/resume")
         assert res.status_code == 200
         # Дожидаемся, пока background-поток обработает повторный payload —
-        # иначе он «выстрелит» в следующем тесте, когда TTSEngine уже
+        # иначе он «выстрелит» в следующем тесте, когда движок уже
         # подменён другим фейком. Фейковый движок снова упирается в цепь,
         # так что джоб проходит running → paused.
         import time
@@ -105,6 +136,7 @@ def test_failed_job_can_be_resumed_from_manifest(tmp_path, monkeypatch) -> None:
         job_data = client.get(f"/jobs/{job_id}").json()
         assert job_data["status"] == JobStatus.FAILED.value
         assert job_data["error"] == "boom"
+        assert FakeFlakyEngine.calls == 1
 
         # Resume endpoint accepts failed jobs and continues generation
         res = client.post(f"/jobs/{job_id}/resume")

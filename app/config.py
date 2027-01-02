@@ -1,19 +1,16 @@
 from pathlib import Path
 from pydantic_settings import BaseSettings
 
+from app.audio_dsp import DEFAULT_TRIM_THRESHOLD_DB
+
 
 class Settings(BaseSettings):
     base_dir: Path = Path(__file__).resolve().parent.parent
     output_dir: Path = base_dir / "output"
     db_path: Path = base_dir / "jobs.db"
 
-    # TTS Settings
-    max_chars_per_chunk: int = 300    # XTTS: ~175/402 токенов — запас от деградации
-    min_chars_per_chunk: int = 100
-    memory_reduction_factor: float = 0.7
-
-    # XTTS v2 character limit per utterance
-    xtts_max_chars: int = 300
+    # Silero TTS Settings (локальная модель v5_6_ru.pt, 48 кГц)
+    silero_model_path: Path = base_dir / "models" / "v5_6_ru.pt"
 
     # MP3 Settings
     mp3_bitrate_kbps: int = 192       # Повышен с 128 для лучшего качества
@@ -21,22 +18,18 @@ class Settings(BaseSettings):
     mp3_use_vbr: bool = True          # Использовать VBR вместо CBR
     mp3_vbr_quality: float = 2.0      # VBR quality (0=лучшее, 9=худшее)
 
-    # XTTS v2 generation parameters (для стабильности и качества)
-    xtts_temperature: float = 0.65       # Ниже дефолта — стабильнее, меньше повторов
-    xtts_top_k: int = 30                 # Уже диапазон — меньше вариативности
-    xtts_top_p: float = 0.80             # Чуть строже nucleus sampling
-    xtts_repetition_penalty: float = 20.0  # Агрессивная защита от зацикливания
-
-    # DeepSpeed — 2-4x ускорение XTTS на NVIDIA GPU
-    use_deepspeed: bool = False
-
-    # Low VRAM — модель на CPU, перемещается на GPU только для инференса
-    low_vram: bool = False
+    # Qwen3-TTS via voicy (external OpenAI-compatible HTTP service)
+    voicy_url: str = "http://127.0.0.1:8080"  # env VOICY_URL
+    # RTF ~0.5 clean / up to ~2.2 under load: a 2500-char chunk can take minutes.
+    voicy_synthesis_timeout_s: float = 600.0
+    voicy_voices_timeout_s: float = 3.0    # short: GET /engines must stay fast
+    voicy_voices_cache_s: float = 60.0     # TTL of the live voice list
+    voicy_voices_retry_s: float = 30.0     # cool-down after a failed voice-list fetch
 
     # Audio post-processing
     audio_normalize_peak: bool = True   # Нормализация пиковой громкости
     audio_trim_silence: bool = True     # Обрезка тишины в начале/конце
-    audio_trim_threshold_db: float = -40.0  # Порог тишины в dB
+    audio_trim_threshold_db: float = DEFAULT_TRIM_THRESHOLD_DB  # Порог тишины в dB
 
     # Edge TTS Settings (Microsoft Neural voices via edge-tts)
     edge_voice: str = "ru-RU-DmitryNeural"  # Dmitry works reliably
@@ -59,7 +52,7 @@ class Settings(BaseSettings):
     edge_cb_half_open_successes: int = 2  # Successes needed in HALF_OPEN to close circuit
     # Сколько ждать восстановления цепи внутри одного чанка (OPEN → HALF_OPEN).
     # Один цикл на чанк: если сервис не восстановился — джоб уходит в паузу
-    # (EdgeCircuitUnavailable), а не в провал.
+    # (EngineUnavailable), а не в провал.
     edge_cb_wait_limit_s: float = 300.0
     # Голос уходит в блэклист после 2 NoAudioReceived подряд; автоматически
     # возвращается через это время (NoAudioReceived часто = троттлинг, а не

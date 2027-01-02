@@ -27,10 +27,8 @@ module = [
     "num2words",
     "razdel",
     "lameenc",
-    "psutil",
     "loguru",
     "tenacity",
-    "transformers",
     "torch",
 ]
 ignore_missing_imports = true

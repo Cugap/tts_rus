@@ -48,14 +48,6 @@
         <option value="false">Нет</option>
       </select>
     </label>
-    <label class="engine-param" id="deepspeed-label">
-      <input id="deepspeed-check" type="checkbox" />
-      DeepSpeed (2-4x ускорение, только NVIDIA GPU)
-    </label>
-    <label class="engine-param" id="lowvram-label">
-      <input id="lowvram-check" type="checkbox" />
-      Low VRAM (экономия видеопамяти, медленнее)
-    </label>
     <label style="display:flex;flex-direction:row;align-items:center;gap:6px;font-size:13px;padding:4px 0">
       <input id="concat-check" type="checkbox" checked />
       Склеить все части в один MP3-файл (требуется FFmpeg)
@@ -127,18 +119,8 @@
       const speakerSelect = document.getElementById("speaker-id");
       const selectedEngine = engineSelect.value;
       const gpuLabel = document.getElementById("gpu-label");
-      const deepspeedLabel = document.getElementById("deepspeed-label");
-      const lowvramLabel = document.getElementById("lowvram-label");
-      const gpuSelect = document.getElementById("use-gpu");
 
       speakerSelect.innerHTML = "";
-
-      // Engines that have local models and can use GPU
-      const gpuEngines = new Set(["xtts", "hf_vits_local"]);
-      const isGPUEngine = gpuEngines.has(selectedEngine);
-      const isXTTS = selectedEngine === "xtts";
-      const deepspeedAvail = !!(enginesData["xtts"] && enginesData["xtts"].deepspeed_available);
-      const gpuOn = gpuSelect.value === "true";
 
       // "auto" mode: hide all engine-specific params (we don't know which will be used)
       if (selectedEngine === "auto") {
@@ -147,8 +129,6 @@
         opt.textContent = "По умолчанию";
         speakerSelect.appendChild(opt);
         gpuLabel.classList.add("engine-param");
-        deepspeedLabel.classList.add("engine-param");
-        lowvramLabel.classList.add("engine-param");
         return;
       }
 
@@ -161,25 +141,12 @@
         speakerSelect.appendChild(opt);
       });
 
-      // GPU: only for local models (XTTS, VITS)
-      if (isGPUEngine) {
+      // GPU: shown only for engines that declare the supports_gpu capability
+      const supportsGpu = !!enginesData[selectedEngine]?.capabilities?.supports_gpu;
+      if (supportsGpu) {
         gpuLabel.classList.remove("engine-param");
       } else {
         gpuLabel.classList.add("engine-param");
-      }
-
-      // DeepSpeed: only for XTTS + GPU on + deepspeed available
-      if (isXTTS && deepspeedAvail && gpuOn) {
-        deepspeedLabel.classList.remove("engine-param");
-      } else {
-        deepspeedLabel.classList.add("engine-param");
-      }
-
-      // Low VRAM: only for XTTS + GPU on
-      if (isXTTS && gpuOn) {
-        lowvramLabel.classList.remove("engine-param");
-      } else {
-        lowvramLabel.classList.add("engine-param");
       }
     }
 
@@ -292,7 +259,6 @@
     });
 
     document.getElementById("engine-id").addEventListener("change", updateSpeakers);
-    document.getElementById("use-gpu").addEventListener("change", updateSpeakers);
     loadEngines();
 
     async function pollStatus(jobId) {
@@ -350,8 +316,6 @@
       fd.append("speed", document.getElementById("speed").value || "1.0");
       fd.append("use_gpu", document.getElementById("use-gpu").value);
       fd.append("concat", document.getElementById("concat-check").checked ? "true" : "false");
-      fd.append("use_deepspeed", document.getElementById("deepspeed-check").checked ? "true" : "false");
-      fd.append("low_vram", document.getElementById("lowvram-check").checked ? "true" : "false");
 
       try {
         const res = await fetch("/jobs", { method: "POST", body: fd });
